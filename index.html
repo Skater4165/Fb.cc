@@ -223,6 +223,11 @@
       gap: 6px 12px;
       margin: 15px 0;
     }
+    #bindHint {
+      font-size: 13px;
+      margin: 6px 0;
+      color: #a4d9ff;
+    }
     #keys button {
       padding: 6px 10px;
       justify-content: center;
@@ -303,9 +308,9 @@
       ><button id="resume" class="primary">Play ▶</button>
     </div>
     <p>
-      Hold left click to build. Edit a piece, drag across tiles and release or
-      press the edit key again to confirm. Right click while editing to restore.
-      Scroll down for instant reset.
+      Hold left click to build. On ramps, drag along the middle for full width
+      or trace tiles for narrow stairs and turns. Right click in edit mode or
+      scroll down to reset.
     </p>
     <div class="row">
       Confirm edit on release<input type="checkbox" id="release" />
@@ -316,6 +321,7 @@
     <div class="row">
       <label>Keybinds</label><button id="defaults">Restore defaults</button>
     </div>
+    <p id="bindHint"></p>
     <div id="keys"></div>
     <div class="row">
       <button id="spawn">Respawn</button><button id="clear">Clear arena</button>

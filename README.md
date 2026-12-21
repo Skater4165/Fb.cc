@@ -10,20 +10,27 @@ Single-player desktop freebuilding sandbox. Requires Node 20+, a WebGL 2 browser
 | WASD, Shift, Space | Move, sprint, jump |
 | Q / C / E / V | Wall / floor / ramp / cone |
 | Hold left mouse | Place continuously, including while switching pieces |
-| R / X | Rotate the next ramp / delete targeted build |
+| R / X | Rotate the ramp preview or current ramp edit / delete targeted build |
+| B | Flip the targeted ramp, or reverse the next ramp when aiming at empty space |
 | F | Enter edit. Drag with left mouse and release to apply. Disable Confirm edit on release in Settings to paint multiple strokes, then press F to commit. |
 | G or wheel down | Restore an edited piece under the crosshair |
 | Right mouse in edit | Restore the current piece |
 | Tab | Settings, rebind keys, sensitivity, respawn and clear arena |
 
-Walls use a 3×3 cut grid. Drag down the middle two lower tiles for a doorway. Floors and ramps use 2×2 cut grids. Cone edits raise selected corners. In ramp edit mode R turns the slope. Gold outlines mark the tile under your crosshair and X marks show your selection. Right click restores the original shape and direction. To climb, face forward, equip a ramp, hold build and walk forward. Look up for overhead pieces. Building is unrestricted by resources or structural support. The arena is temporary and resets on reload.
+Walls use a 3×3 cut grid. Drag down the middle two lower tiles for a doorway. Floors use a 2×2 cut grid. Cone edits raise selected corners. Gold outlines mark the tile under your crosshair and X marks show your selection. Right click restores the original shape and direction. To climb, face forward, equip a ramp, hold build and walk forward. Aim level for distant walls and floors, down for nearby pieces, or up for overhead pieces. Building is unrestricted by resources or structural support. The arena is temporary and resets on reload.
+
+## Directional ramp edits
+
+Aim at a ramp and press F. The gold arrow points uphill. Drag along the center from the low end toward the high end for a full-width ramp. Drag the other way to flip it. Trace two adjacent quadrants for a half-width flight, three for an L turn or four for a switchback. Backtrack to shorten the route. During an edit, B reverses the arrow and R rotates it. Confirm the edit to apply the new path.
+
+In Settings, click a binding and press the new key or mouse button. Mouse 4 and 5 are the side buttons. Left click places and paints. Right click always resets during editing. Binds are saved in this browser.
 
 ## Owner
 
-The server generates a private file named `.owner-key` at first launch. Copy its contents into Settings → Owner key. Keep the file private. Use HTTPS if hosting remotely. Reload to lock the controls. Auto-freebuild starts a new arena and pilots the character through climbs, turns and edits. Stop it in Settings to take over. Time scale affects movement and playback, including the session clock.
+The server generates a private file named `.owner-key` at first launch. Copy its contents into Settings → Owner key. Keep the file private. Use HTTPS if hosting remotely. Reload to lock the controls. Auto-freebuild starts where you stand. The pilot plans its next tile using nearby walls, slopes and overhead pieces, and can edit existing builds. Move, build, or stop it in Settings to take over. Time scale affects movement, animations, the pilot and the session clock.
 
 Only the authenticated browser gets the pilot module and unlocks the slider. This is a local simulation. Users with developer tools can modify their own physics. There is no shared competitive server or anti-cheat.
 
 ## Tests
 
-With the server running, run `npm test`. Set CHROMIUM to the Chromium executable if it differs from /usr/bin/chromium. Playwright tests a center doorway, reset, traversal, continuous ramp climbing, guest denial and owner controls.
+With the server running, run `npm test`. Set CHROMIUM to the Chromium executable if it differs from /usr/bin/chromium. The tests cover ramp geometry and reach, doorway traversal, mouse bindings, continuous ramp climbing, guest denial, owner controls and pilot handoff.

@@ -1,6 +1,64 @@
 import { chromium } from "playwright";
 import fs from "node:fs";
 import assert from "node:assert/strict";
+import {
+  rampStroke,
+  rampHeight,
+  reverseRamp,
+  rotateRamp,
+  targetPiece,
+} from "./builds.js";
+function trace(points) {
+  const stroke = {};
+  let result;
+  for (const [u, v] of points) result = rampStroke(stroke, u, v, 0);
+  return result;
+}
+const full = trace([
+  [0.5, 0.1],
+  [0.5, 0.9],
+]);
+assert.equal(full.dir, 2);
+assert.equal(full.mask, 0);
+const narrow = trace([
+  [0.2, 0.9],
+  [0.2, 0.1],
+]);
+assert.equal(narrow.mask, 10);
+const bend = trace([
+  [0.2, 0.9],
+  [0.2, 0.1],
+  [0.9, 0.1],
+]);
+assert.deepEqual(bend.path, [2, 0, 1]);
+const turn = trace([
+  [0.2, 0.9],
+  [0.2, 0.1],
+  [0.9, 0.1],
+  [0.9, 0.9],
+]);
+assert.deepEqual(turn.path, [2, 0, 1, 3]);
+assert.deepEqual(reverseRamp(reverseRamp(turn)), turn);
+assert.deepEqual(rotateRamp(rotateRamp(rotateRamp(rotateRamp(bend)))), bend);
+for (const [u, v, h] of [
+  [0.2, 1, 0],
+  [0.2, 0.75, 0.75],
+  [0.2, 0.22, 1.5],
+  [0.85, 0.1, 1.5],
+  [0.8, 0.75, 2.25],
+  [0.8, 1, 3],
+])
+  assert.equal(rampHeight(turn, u, v), h);
+const spawn = { x: 0, y: 0, z: 0 };
+assert.equal(targetPiece(spawn, 0, -0.22, 2, 0).y, 0);
+assert.equal(targetPiece(spawn, 0, -0.22, 0, 0).z, -2);
+assert.equal(targetPiece(spawn, 0, 0, 0, 0).z, -6);
+assert.equal(targetPiece(spawn, 0, 0, 1, 0).z, -8);
+assert.equal(targetPiece(spawn, 0, -1, 1, 0).z, 0);
+console.log(
+  "Directional stair routes, heights, reversals and aim range passed",
+);
+
 let browser = await chromium.launch({
   executablePath: process.env.CHROMIUM || "/usr/bin/chromium",
   args: ["--enable-unsafe-swiftshader"],
@@ -15,7 +73,7 @@ try {
       response,
       body:
         (await response.text()) +
-        "\nwindow.state={p,pieces,clearArena,get grid(){return editing?.obj.material.uniforms.size.value},get stats(){return [builds,edits,rate]}}",
+        "\nwindow.state={p,pieces,clearArena,simulate,get auto(){return !!bot},get grid(){return editing?.obj.material.uniforms.size.value},get stats(){return [builds,edits,rate]}}",
     });
   });
   let base = "http://localhost:" + (process.env.PORT || 3000);
@@ -81,6 +139,68 @@ try {
     state.clearArena();
     document.getElementById("release").checked = true;
   });
+  const session = await page.context().newCDPSession(page);
+  async function thumb(button) {
+    for (const type of ["mousePressed", "mouseReleased"]) {
+      await session.send("Input.dispatchMouseEvent", {
+        type,
+        button,
+        x: 420,
+        y: 330,
+        clickCount: 1,
+      });
+    }
+  }
+  await press("Tab");
+  await page.click('[data-action="Flip"]');
+  await thumb("back");
+  await page.click('[data-action="Ramp"]');
+  await thumb("forward");
+  assert.equal(
+    await page.evaluate(() => JSON.parse(localStorage.binds).Flip),
+    "Mouse4",
+  );
+  assert.equal(
+    await page.evaluate(() => JSON.parse(localStorage.binds).Ramp),
+    "Mouse5",
+  );
+  await page.click("#resume");
+  await locked();
+  await page.evaluate(() => state.clearArena());
+  await press("q");
+  await thumb("forward");
+  await page.mouse.down();
+  await page.mouse.up();
+  const rampState = () =>
+    page.evaluate(() => {
+      const b = [...state.pieces.values()][0];
+      return [b.t, b.y, b.dir, b.mask];
+    });
+  assert.deepEqual(await rampState(), [2, 0, 0, 0]);
+  await thumb("back");
+  assert.deepEqual(await rampState(), [2, 0, 2, 0]);
+  await press("g");
+  assert.deepEqual(await rampState(), [2, 0, 0, 0]);
+  await press("f");
+  await page.mouse.down();
+  await page.evaluate(() =>
+    window.dispatchEvent(new MouseEvent("mousemove", { movementY: -175 })),
+  );
+  await page.mouse.up();
+  assert.deepEqual(await rampState(), [2, 0, 0, 0]);
+  await press("f");
+  await page.mouse.down();
+  await page.evaluate(() =>
+    window.dispatchEvent(new MouseEvent("mousemove", { movementY: 175 })),
+  );
+  await page.mouse.up();
+  assert.deepEqual(await rampState(), [2, 0, 2, 0]);
+  console.log("Mouse 4/5, direct ramp flip, reset and drag reversal passed");
+  await press("Tab");
+  await page.click("#defaults");
+  await page.click("#resume");
+  await locked();
+  await page.evaluate(() => state.clearArena());
   await press("e");
   await page.mouse.down();
   await page.keyboard.down("w");
@@ -95,10 +215,27 @@ try {
   await page.locator("#speed").press("Home");
   assert.equal(await page.evaluate(() => state.stats[2]), 0.1);
   await page.locator("#speed").press("End");
-  page.once("dialog", (d) => d.accept());
+  const before = await page.evaluate(() => [state.p.y, ...state.pieces.keys()]);
   await page.click("#auto");
   await locked();
-  await page.waitForFunction(() => state.stats[1] >= 10);
+  await page.waitForFunction((height) => state.p.y > height + 0.3, before[0]);
+  assert.ok(
+    await page.evaluate(
+      (keys) => keys.every((k) => state.pieces.has(k)),
+      before.slice(1),
+    ),
+  );
+  // Exercise the same physics substeps independently of the test machine's GPU speed.
+  const run = await page.evaluate(() => {
+    for (let i = 0; i < 3000; i++) state.simulate(0.008);
+    return { height: state.p.y, edits: state.stats[1], running: state.auto };
+  });
+  assert.ok(
+    run.running && run.edits >= 10 && run.height > before[0] + 6,
+    JSON.stringify(run),
+  );
+  await press("w");
+  assert.equal(await page.evaluate(() => state.auto), false);
   assert.deepEqual(errors, []);
   console.log("Owner access, speed and automatic builds passed");
 } finally {

@@ -1,5 +1,27 @@
+import {
+  facing,
+  snap,
+  clamp,
+  rampHeight,
+  rampStroke,
+  rotateRamp,
+  reverseRamp,
+  targetPiece,
+  tileCenter,
+  DX,
+  DZ,
+  reach,
+} from "./builds.js";
 import * as T from "./three.module.js";
-import { hero, cam, draw, scene, renderer } from "./scene.js";
+import {
+  hero,
+  cam,
+  draw,
+  scene,
+  renderer,
+  gesture,
+  playerHeight,
+} from "./scene.js";
 const $ = (id) => document.getElementById(id),
   V = T.Vector3,
   p = hero.position,
@@ -14,6 +36,7 @@ const types = ["Wall", "Floor", "Ramp", "Cone"],
     Cone: "KeyV",
     Edit: "KeyF",
     Rotate: "KeyR",
+    Flip: "KeyB",
     Delete: "KeyX",
     Jump: "Space",
     Forward: "KeyW",
@@ -23,7 +46,8 @@ const types = ["Wall", "Floor", "Ramp", "Cone"],
     Sprint: "ShiftLeft",
     Reset: "KeyG",
   };
-let binds = { ...defaults, ...JSON.parse(localStorage.binds || "{}") },
+const savedBinds = JSON.parse(localStorage.binds || "{}");
+let binds = { ...defaults, ...savedBinds },
   binding,
   tool = 2,
   yaw = 0,
@@ -31,7 +55,6 @@ let binds = { ...defaults, ...JSON.parse(localStorage.binds || "{}") },
   rot = 0,
   vy = 0,
   ground = 0,
-  walk = 0,
   elapsed = 0,
   builds = 0,
   edits = 0,
@@ -44,6 +67,13 @@ let binds = { ...defaults, ...JSON.parse(localStorage.binds || "{}") },
   bot,
   owner,
   rate = 1;
+// Older profiles may already use B for another action.
+if (!savedBinds.Flip && Object.values(savedBinds).includes(defaults.Flip)) {
+  binds.Flip =
+    Object.values(defaults).find(
+      (code) => !Object.values(savedBinds).includes(code),
+    ) ?? "KeyT";
+}
 const panel = $("panel"),
   canvas = renderer.domElement,
   live = () => document.pointerLockElement === canvas;
@@ -57,9 +87,13 @@ const icons = [
 ];
 function ui() {
   localStorage.binds = JSON.stringify(binds);
+  $("bindHint").textContent = binding
+    ? "Press a key or mouse button for " + binding + ". Esc cancels."
+    : "Click a bind, then press a key, middle, right or side button.";
   $("keys").replaceChildren();
   for (let k in binds) {
     let b = document.createElement("button");
+    b.dataset.action = k;
     b.textContent = binding === k ? "…" : label(k);
     b.onclick = () => {
       binding = k;
@@ -73,7 +107,7 @@ function ui() {
         `<div class="slot ${i === tool ? "on" : ""}"><kbd>${label(k)}</kbd><svg viewBox="0 0 48 48"><path d="${icons[i]}" stroke="white" stroke-width="2" stroke-linejoin="round" fill="#95d8ff44"/></svg><small>${k}</small></div>`,
     )
     .join("");
-  $("tips").innerHTML = ["Edit", "Rotate", "Delete"]
+  $("tips").innerHTML = ["Edit", "Rotate", "Flip", "Delete"]
     .map((k) => k + " &nbsp; <kbd>" + label(k) + "</kbd>")
     .join("<br>");
   $("mode").textContent = [
@@ -110,6 +144,7 @@ function tone(freq) {
   osc.stop(now + 0.12);
 }
 function play() {
+  binding = null;
   audio ??= new AudioContext();
   audio.resume();
   panel.close();
@@ -131,14 +166,14 @@ window.onblur = () => {
 };
 const id = (b) =>
   [b.t === 0 ? "w" + b.axis : b.t === 1 ? "f" : "s", b.x, b.y, b.z].join(":");
-const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+
 const bit = (u, v, n) =>
   1 <<
   (clamp(Math.floor(u * n), 0, n - 1) + n * clamp(Math.floor(v * n), 0, n - 1));
-function height(b, u, v) {
+function height(b, u, v, tile) {
   if (b.t === 1) return 0;
   if (b.t === 3 && !b.mask) return 3 * Math.min(u, v, 1 - u, 1 - v);
-  if (b.t === 2) return 3 * [1 - v, u, v, 1 - u][b.dir];
+  if (b.t === 2) return rampHeight(b, u, v, tile);
   let [a, c, d, e] = [1, 2, 4, 8].map((i) => (b.mask & i ? 3 : 0));
   return v < u
     ? a * (1 - u) + c * (u - v) + e * v
@@ -147,14 +182,14 @@ function height(b, u, v) {
 function hole(b, u, v) {
   return b.t < 3 && b.mask & bit(u, v, b.t ? 2 : 3);
 }
-function coord(b, u, v) {
+function coord(b, u, v, tile) {
   if (!b.t)
     return new V(
       b.x + (b.axis ? 0 : u - 0.5) * 4,
       b.y + 3 * v,
       b.z + (b.axis ? u - 0.5 : 0) * 4,
     );
-  return new V(b.x + 4 * u - 2, b.y + height(b, u, v), b.z + 4 * v - 2);
+  return new V(b.x + 4 * u - 2, b.y + height(b, u, v, tile), b.z + 4 * v - 2);
 }
 function uv(b, q) {
   return [
@@ -174,11 +209,26 @@ function editMaterial(n) {
       size: { value: n },
       selection: { value: mask },
       hover: { value: 0 },
+      arrow: {
+        value: [
+          new T.Vector2(),
+          new T.Vector2(),
+          new T.Vector2(),
+          new T.Vector2(),
+        ],
+      },
+      segments: { value: 0 },
     },
     vertexShader: `varying vec2 tileUV;
 void main(){tileUV=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
     fragmentShader: `varying vec2 tileUV;
 uniform float size,selection,hover;
+uniform vec2 arrow[4];
+uniform int segments;
+float arrowDistance(vec2 a,vec2 b){
+  vec2 d=b-a;
+  return length(tileUV-a-d*clamp(dot(tileUV-a,d)/dot(d,d),0.,1.));
+}
 void main(){
 vec2 grid=min(tileUV*size,vec2(size-.0001));
 vec2 tile=floor(grid), local=fract(grid), dist=abs(local-.5);
@@ -190,11 +240,24 @@ float aa=max(.001,fwidth(edge));
 vec3 color=mix(vec3(.015,.27,.78),vec3(.04,.62,1.),.25+.6*local.y);
 if(marked)color=vec3(.18,.24,.33);
 if(focus)color+=vec3(.02,.16,.18);
+// The cross marks the two full-width drag zones.
+if(segments>0 && min(abs(tileUV.x-.5),abs(tileUV.y-.5))<.16)
+  color=mix(color,vec3(.38,.85,1.),.22);
 float diagonal=abs(dist.x-dist.y);
-if(marked)color=mix(color,vec3(.83,.9,1.),1.-smoothstep(.004,.009+aa,diagonal));
+if(marked && segments==0)color=mix(color,vec3(.83,.9,1.),1.-smoothstep(.004,.009+aa,diagonal));
 float line=focus?.022:.008;
 color=mix(focus?vec3(1.,.81,.29):vec3(.92,1.,1.),color,smoothstep(line,line+aa,edge));
 gl_FragColor=vec4(color,edge<line?1.:marked?.60:.87);
+for(int i=0;i<3;i++){
+  if(i>=segments)break;
+  vec2 a=arrow[i], b=arrow[i+1];
+  float distanceToPath=arrowDistance(a,b);
+  if(i==segments-1){
+    vec2 back=normalize(a-b)*.08,wing=vec2(-back.y,back.x)*.85;
+    distanceToPath=min(distanceToPath,min(arrowDistance(b,b+back+wing),arrowDistance(b,b+back-wing)));
+  }
+  if(distanceToPath<.017)gl_FragColor=vec4(1.,.86,.29,1.);
+}
 }`,
   });
 }
@@ -247,13 +310,81 @@ function buildTexture(preview) {
 }
 const panelTexture = buildTexture(false),
   blueprint = buildTexture(true);
-let editDir = 0;
+let rampDraft, stroke;
+function showRampDraft(draft) {
+  rampDraft = draft;
+  mask = draft.mask;
+  const uniforms = editing.obj.material.uniforms;
+  uniforms.selection.value = mask;
+  let points;
+  if (draft.path) points = draft.path.map(tileCenter);
+  else {
+    const lane = [0, 1, 2, 3].filter((i) => !(mask & (1 << i)));
+    const center = lane
+      .map(tileCenter)
+      .reduce(
+        ([x, y], [u, v]) => [x + u / lane.length, y + v / lane.length],
+        [0, 0],
+      );
+    points = [-0.33, 0.33].map((t) => [
+      center[0] + t * DX[draft.dir],
+      center[1] + t * DZ[draft.dir],
+    ]);
+  }
+  points.forEach(([u, v], i) => uniforms.arrow.value[i].set(u, v));
+  uniforms.segments.value = points.length - 1;
+}
+function startEdit(b) {
+  editing = b;
+  mask = b.mask;
+  held = false;
+  replace(b);
+  if (b.t === 2) showRampDraft({ dir: b.dir, mask: b.mask, path: b.path });
+}
+function resetEdit(b) {
+  if (!b) return;
+  editing = b;
+  if (b.t === 2) rampDraft = { dir: b.originalDir, mask: 0, path: undefined };
+  finish(0);
+}
+
 const release = $("release");
 release.checked = localStorage.release !== "false";
 release.onchange = () => (localStorage.release = release.checked);
+// Only the surface shading animates. The mesh and collision are ready instantly.
+function animate(b, kind) {
+  gesture(kind);
+  b.effect = { progress: { value: 0 }, kind };
+}
+function buildShading(material, effect) {
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms.progress = effect.progress;
+    shader.uniforms.recut = { value: effect.kind === "edit" ? 1 : 0 };
+    shader.vertexShader =
+      "attribute vec2 panelUV; varying vec2 buildUV;\n" +
+      shader.vertexShader.replace(
+        "#include <begin_vertex>",
+        "#include <begin_vertex>\nbuildUV=panelUV;",
+      );
+    shader.fragmentShader =
+      "varying vec2 buildUV; uniform float progress, recut;\n" +
+      shader.fragmentShader.replace(
+        "#include <map_fragment>",
+        `
+      #include <map_fragment>
+      float band = (buildUV.y*.80 + buildUV.x*.20);
+      float delta = progress*1.24-band;
+      vec3 energy=mix(vec3(.025,.56,1.),vec3(.05,1.,.77),recut);
+      diffuseColor.rgb=mix(energy,diffuseColor.rgb,smoothstep(.0,.22,delta));
+      diffuseColor.rgb+=vec3(.72)*(1.-smoothstep(.0,.05,abs(delta)));
+      diffuseColor.a*=mix(.42,1.,smoothstep(-.03,.10,delta));`,
+      );
+  };
+}
 function mesh(b, style = "solid") {
   let n = b.t ? 2 : 3,
     verts = [],
+    panelUV = [],
     uvs = [],
     lines = [],
     grid = style === "edit",
@@ -275,13 +406,14 @@ function mesh(b, style = "solid") {
         grid && b.t === 3
           ? { ...b, t: 1 }
           : grid && b.t === 2
-            ? { ...b, dir: editDir }
+            ? { ...b, path: undefined }
             : b;
-      let points = corners.map(([x, y]) => coord(surface, x, y));
+      let points = corners.map(([x, y]) => coord(surface, x, y, i + j * n));
       for (let k of b.t === 3 && !b.mask && i !== j
         ? [0, 1, 3, 1, 2, 3]
         : [0, 1, 2, 0, 2, 3]) {
         verts.push(...points[k]);
+        panelUV.push(...corners[k]);
         uvs.push(
           ...(grid
             ? corners[k]
@@ -325,6 +457,13 @@ function mesh(b, style = "solid") {
         new T.LineBasicMaterial({ color: solid ? 0x315776 : 0xc4ffff }),
       ),
     );
+  if (solid) {
+    obj.geometry.setAttribute(
+      "panelUV",
+      new T.Float32BufferAttribute(panelUV, 2),
+    );
+    if (b.effect) buildShading(obj.material, b.effect);
+  }
   obj.receiveShadow = solid;
   obj.castShadow = solid;
   obj.userData.b = b;
@@ -349,6 +488,7 @@ function put(b) {
   b.originalDir = b.dir;
   b.mask = 0;
   pieces.set(k, b);
+  animate(b, "place");
   replace(b);
   builds++;
   tone(310 + b.t * 45);
@@ -358,44 +498,14 @@ function remove(b) {
   dispose(b.obj);
   pieces.delete(id(b));
 }
-const snap = (x) => Math.round(x / 4) * 4;
 function candidate() {
-  let dx = -Math.sin(yaw),
-    dz = -Math.cos(yaw),
-    axis = +(Math.abs(dx) > Math.abs(dz)),
-    x = snap(p.x),
-    z = snap(p.z),
-    y = Math.max(0, Math.round(p.y / 3) * 3),
-    dir = (Math.round(-yaw / (Math.PI / 2)) + rot + 40000) % 4;
-  if (tool === 0) {
-    let tx = !dx ? Infinity : (x + Math.sign(dx) * 2 - p.x) / dx,
-      tz = !dz ? Infinity : (z + Math.sign(dz) * 2 - p.z) / dz;
-    axis = +(tx < tz);
-    if (axis) x += 2 * Math.sign(dx);
-    else z += 2 * Math.sign(dz);
-  } else {
-    let dist = clamp(2.25 + pitch * 2.6, 0, 3.9);
-    if (tool === 2 && p.y < 0.2 && pitch < 0) dist = Math.min(dist, 1.4);
-    x = snap(p.x + dx * dist);
-    z = snap(p.z + dz * dist);
-    if (tool === 2) {
-      let ahead =
-        (x - p.x) * [0, 1, 0, -1][dir] + (z - p.z) * [-1, 0, 1, 0][dir];
-      y = Math.max(0, Math.round((p.y + (ahead - 2) * 0.75) / 3) * 3);
-      if (ahead < 1.6 && p.y < 0.15 && pitch > -0.65) {
-        x += 4 * [0, 1, 0, -1][dir];
-        z += 4 * [-1, 0, 1, 0][dir];
-      }
-    }
-  }
-  if (pitch > 0.39 && tool !== 2) y += 3;
-  return { t: tool, x, y, z, axis, dir };
+  return targetPiece(p, yaw, pitch, tool, rot);
 }
 function aim() {
   cam.rotation.set(pitch, yaw, 0, "YXZ");
   let focus = p
     .clone()
-    .add(new V(0.49, 1.61, 0).applyAxisAngle(new V(0, 1, 0), yaw));
+    .add(new V(0.55, 1.52, 0).applyAxisAngle(new V(0, 1, 0), yaw));
   cam.position
     .copy(focus)
     .add(new V(0, 0, 3.05).applyQuaternion(cam.quaternion));
@@ -408,28 +518,60 @@ function hit() {
   for (let b of pieces.values())
     if (b.obj.visible && Math.hypot(b.x - p.x, b.z - p.z, b.y - p.y) < 9)
       nearby.push(b.obj);
-  return ray.intersectObjects(nearby, false).find((h) => h.distance > 2.45)
-    ?.object.userData.b;
+  return ray
+    .intersectObjects(nearby, false)
+    .find((h) => h.distance > 2.45 && h.distance <= reach + 3.05)?.object
+    .userData.b;
+}
+function applyEdit(b, m, ramp) {
+  if (m === (b.t ? 15 : 511)) return false;
+  const changedRamp =
+    b.t === 2 && (b.dir !== ramp.dir || String(b.path) !== String(ramp.path));
+  if (m === b.mask && !changedRamp) return false;
+  if (b.t === 2) {
+    const [u, v] = uv(b, p);
+    const onSlope =
+      u >= 0 &&
+      u <= 1 &&
+      v >= 0 &&
+      v <= 1 &&
+      !hole(b, u, v) &&
+      Math.abs(p.y - b.y - height(b, u, v)) < 0.08;
+    Object.assign(b, ramp);
+    // A flip through the player's legs must leave the feet on the new
+    // surface. A newly opened lane or a slope above the head allows a drop.
+    if (onSlope && !hole(b, u, v)) {
+      const top = b.y + height(b, u, v);
+      if (top > p.y && top < p.y + playerHeight) {
+        p.y = ground = top;
+        vy = 0;
+      }
+    }
+  }
+  b.mask = m;
+  edits++;
+  tone(880);
+  animate(b, "edit");
+  return true;
 }
 function finish(m) {
   if (!editing) return;
-  let b = editing;
+  const b = editing;
   editing = null;
   brush = null;
-  if (
-    m !== undefined &&
-    m !== (b.t ? 15 : 511) &&
-    (m !== b.mask || (b.t === 2 && editDir !== b.dir))
-  ) {
-    if (b.t === 2) b.dir = editDir;
-    b.mask = m;
-    edits++;
-    tone(880);
-  }
+  stroke = null;
+  if (m !== undefined) applyEdit(b, m, rampDraft);
   replace(b);
 }
 function paint(start) {
   aim();
+  if (editing.t === 2) {
+    const point = ray.intersectObject(editing.obj, false)[0]?.point;
+    if (!point) return;
+    if (start || !stroke) stroke = { initialDir: rampDraft.dir };
+    showRampDraft(rampStroke(stroke, ...uv(editing, point), stroke.initialDir));
+    return;
+  }
   let i = tileUnderAim();
   if (!i) return;
   if (start || brush === null) brush = !(mask & i);
@@ -443,10 +585,14 @@ function paint(start) {
 function reset() {
   aim();
   let b = editing,
-    dist = 10;
+    dist = reach + 3.05;
   if (!b)
     for (let item of pieces.values()) {
-      if (!item.mask || Math.abs(item.y - p.y) > 7) continue;
+      if (
+        (!item.mask && !item.path && item.dir === item.originalDir) ||
+        Math.abs(item.y - p.y) > 7
+      )
+        continue;
       let axis = item.t ? "y" : item.axis ? "x" : "z";
       let normal = new V();
       normal[axis] = 1;
@@ -467,37 +613,112 @@ function reset() {
       }
     }
   b ??= hit();
-  if (b) {
-    editing = b;
-    editDir = editing.originalDir;
-    finish(0);
-  }
+  resetEdit(b);
 }
 function place() {
   put(candidate());
 }
+function assignBinding(code) {
+  if (code !== "Escape") {
+    const conflict = Object.keys(binds).find(
+      (action) => binds[action] === code,
+    );
+    if (conflict) binds[conflict] = binds[binding];
+    binds[binding] = code;
+  }
+  binding = null;
+  ui();
+}
+function selectPiece(index) {
+  if (tool === index) return;
+  tool = index;
+  gesture("equip");
+  for (const [i, slot] of [...$("bar").children].entries())
+    slot.classList.toggle("on", i === tool);
+}
+function actionDown(code) {
+  if (!live() || pressed.has(code)) return;
+  if (bot && Object.values(binds).includes(code)) stopPilot();
+  if (bot) return;
+  pressed.add(code);
+  const action = Object.keys(binds).find((k) => binds[k] === code);
+  if (types.includes(action)) {
+    finish();
+    selectPiece(types.indexOf(action));
+    if (held) place();
+  }
+  if (action === "Rotate") {
+    if (editing?.t === 2) showRampDraft(rotateRamp(rampDraft));
+    else rot = (rot + 1) % 4;
+  }
+  if (action === "Flip") {
+    const b = editing || hit();
+    if (editing?.t === 2) showRampDraft(reverseRamp(rampDraft));
+    else if (b?.t === 2) {
+      applyEdit(b, b.mask, reverseRamp(b));
+      replace(b);
+    } else if (!editing) {
+      selectPiece(2);
+      rot = (rot + 2) % 4;
+    }
+  }
+  if (action === "Edit") {
+    if (editing) finish(mask);
+    else {
+      const b = hit();
+      if (b) startEdit(b);
+    }
+  }
+  if (action === "Reset") reset();
+  if (action === "Delete") {
+    const b = editing || hit();
+    finish();
+    if (b) {
+      remove(b);
+      gesture("edit");
+      tone(185);
+    }
+  }
+  if (action === "Jump" && Math.abs(p.y - ground) < 0.08 && vy <= 0) vy = 8.9;
+}
 oncontextmenu = (e) => e.preventDefault();
+const mouseCodes = ["", "Mouse3", "Mouse2", "Mouse4", "Mouse5"];
 onmousedown = (e) => {
-  if (!live() || bot) return;
-  if (e.button === 2 && editing) {
-    editDir = editing.originalDir;
-    finish(0);
+  const code = mouseCodes[e.button];
+  if (binding && code) {
+    e.preventDefault();
+    assignBinding(code);
     return;
   }
-  if (e.button === 0) {
+  if (!live()) return;
+  if (bot) stopPilot();
+  e.preventDefault();
+  if (e.button === 2 && editing) {
+    held = false;
+    resetEdit(editing);
+  } else if (e.button === 0) {
     held = true;
     if (editing) paint(true);
     else place();
-  }
+  } else if (code) actionDown(code);
 };
 onmouseup = (e) => {
   if (e.button === 0) {
     if (held && editing && release.checked) finish(mask);
     held = false;
+  } else {
+    if (live() || panel.open) e.preventDefault();
+    pressed.delete(mouseCodes[e.button]);
   }
 };
+onauxclick = (e) => {
+  if (live() || panel.open) e.preventDefault();
+};
 onwheel = (e) => {
-  if (live() && !bot && e.deltaY > 0) reset();
+  if (live() && e.deltaY > 0) {
+    if (bot) stopPilot();
+    reset();
+  }
 };
 onmousemove = (e) => {
   if (!live() || bot) return;
@@ -518,54 +739,20 @@ onmousemove = (e) => {
 };
 onkeyup = (e) => pressed.delete(e.code);
 onkeydown = (e) => {
-  if (e.target.tagName === "INPUT" && e.code !== "Tab" && !binding) return;
+  if (binding) {
+    e.preventDefault();
+    if (!e.repeat && e.code !== "Tab") assignBinding(e.code);
+    return;
+  }
   if (e.code === "Tab") {
     e.preventDefault();
     if (!e.repeat) panel.open ? play() : menu();
     return;
   }
-  if (binding) {
-    e.preventDefault();
-    let old = Object.keys(binds).find((k) => binds[k] === e.code);
-    if (e.code !== "Escape") {
-      if (old) binds[old] = binds[binding];
-      binds[binding] = e.code;
-    }
-    binding = null;
-    ui();
-    return;
+  if (live() && !e.repeat) {
+    if (Object.values(binds).includes(e.code)) e.preventDefault();
+    actionDown(e.code);
   }
-  if (!live() || bot || e.repeat) return;
-  pressed.add(e.code);
-  let k = Object.keys(binds).find((k) => binds[k] === e.code);
-  if (types.includes(k)) {
-    finish();
-    tool = types.indexOf(k);
-    ui();
-    if (held) place();
-  }
-  if (k === "Rotate") {
-    if (editing?.t === 2) {
-      editDir = (editDir + 1) % 4;
-      replace(editing);
-    } else rot = (rot + 1) % 4;
-  }
-  if (k === "Edit") {
-    if (editing) finish(mask);
-    else if ((editing = hit())) {
-      editDir = editing.dir;
-      mask = editing.mask;
-      replace(editing);
-      held = false;
-    }
-  }
-  if (k === "Reset") reset();
-  if (k === "Delete") {
-    let b = editing || hit();
-    finish();
-    if (b) remove(b);
-  }
-  if (k === "Jump" && Math.abs(p.y - ground) < 0.08) vy = 8.9;
 };
 function respawn() {
   bot = null;
@@ -582,17 +769,7 @@ function clearArena() {
 }
 $("spawn").onclick = respawn;
 $("clear").onclick = clearArena;
-function move(dt) {
-  let down = (k) => +pressed.has(binds[k]),
-    step = new V(
-      down("Right") - down("Left"),
-      0,
-      down("Back") - down("Forward"),
-    )
-      .normalize()
-      .applyAxisAngle(new V(0, 1, 0), yaw)
-      .multiplyScalar(dt * (down("Sprint") ? 8 : 6));
-  walk = step.length() ? walk + dt * 13 : 0;
+function move(dt, step) {
   let near = [];
   for (let b of pieces.values())
     if (
@@ -615,7 +792,7 @@ function move(dt) {
           continue;
         let [u, v] = uv(b, p);
         for (let du of [-0.055, 0, 0.055])
-          for (let dv of [0.04, 0.34, 0.62]) {
+          for (let dv of [0.04, 0.34, (playerHeight - 0.04) / 3]) {
             if (
               u + du >= 0 &&
               u + du < 1 &&
@@ -629,7 +806,7 @@ function move(dt) {
         let [u, v] = uv(b, p);
         if (u < 0 || v < 0 || u > 1 || v > 1 || hole(b, u, v)) continue;
         let h = b.y + height(b, u, v);
-        if (h > p.y + 0.28 && h < p.y + 1.88) p[axis] = old;
+        if (h > p.y + 0.28 && h < p.y + playerHeight) p[axis] = old;
       }
     }
   }
@@ -642,12 +819,12 @@ function move(dt) {
       if (u < 0 || v < 0 || u > 1 || v > 1 || hole(b, u, v)) continue;
       let h = b.y + height(b, u, v);
       if (h <= p.y + 0.28) ground = Math.max(h, ground);
-      else if (p.y + 1.88 <= h && next + 1.88 >= h) {
-        next = h - 1.88;
+      else if (p.y + playerHeight <= h && next + playerHeight >= h) {
+        next = h - playerHeight;
         vy = 0;
       }
     }
-  if (next <= ground) {
+  if (next <= ground || (vy < 0 && p.y - ground < 0.06 && p.y >= ground)) {
     next = ground;
     vy = 0;
   }
@@ -678,36 +855,73 @@ $("speed").oninput = (e) => {
     ui();
   }
 };
+function stopPilot() {
+  bot = null;
+  pressed.clear();
+  held = false;
+  ui();
+}
+function startPilot() {
+  finish();
+  held = false;
+  pressed.clear();
+  bot = owner({
+    p,
+    yaw,
+    pitch,
+    facing,
+    DX,
+    DZ,
+    snap,
+    get: (b) => pieces.get(id(b)),
+    height,
+    uv,
+    hole,
+    place(b) {
+      if (
+        pieces.has(id(b)) ||
+        Math.hypot(b.x - p.x, b.z - p.z, b.y - p.y) > reach
+      )
+        return;
+      selectPiece(b.t);
+      put(b);
+    },
+    edit(b, mask, dir = b.dir) {
+      if (!b || Math.hypot(b.x - p.x, b.z - p.z, b.y - p.y) > reach) return;
+      selectPiece(b.t);
+      if (applyEdit(b, mask, { dir, mask, path: undefined })) replace(b);
+    },
+  });
+  ui();
+}
 $("auto").onclick = () => {
   if (!owner) return;
-  if (
-    !bot &&
-    pieces.size &&
-    !confirm(
-      "Start auto-freebuild in a fresh arena? Current builds will be cleared.",
-    )
-  )
-    return;
-  if (bot) bot = null;
-  else {
-    clearArena();
-    bot = owner({
-      p,
-      put,
-      cut(b, m) {
-        b.mask = m;
-        replace(b);
-        edits++;
-      },
-      select(i) {
-        tool = i;
-        ui();
-      },
-    });
-  }
-  ui();
+  if (bot) stopPilot();
+  else startPilot();
   play();
 };
+function simulate(dt) {
+  const down = (k) => +pressed.has(binds[k]);
+  let velocity;
+  if (bot) {
+    const decision = bot(dt, ground);
+    yaw = decision.yaw;
+    pitch = decision.pitch;
+    if (decision.jump && vy === 0 && p.y <= ground + 0.05) vy = 7.6;
+    velocity = new V(decision.x, 0, decision.z);
+  } else {
+    velocity = new V(
+      down("Right") - down("Left"),
+      0,
+      down("Back") - down("Forward"),
+    )
+      .normalize()
+      .applyAxisAngle(new V(0, 1, 0), yaw)
+      .multiplyScalar(down("Sprint") ? 8 : 6);
+  }
+  move(dt, velocity.multiplyScalar(dt));
+  if (held && !editing && !bot) place();
+}
 let last = performance.now();
 function frame(now) {
   if (!live() && now - last < 200) {
@@ -716,17 +930,16 @@ function frame(now) {
   }
   let dt = Math.min(0.1, (now - last) / 1000) * rate;
   last = now;
-  if (live()) {
-    elapsed += dt;
-    if (bot) {
-      [yaw, pitch] = bot(dt);
-      walk += dt * 13;
-      ground = p.y;
-    } else {
-      for (let t = dt; t > 0; t -= 0.008) move(Math.min(t, 0.008));
-      if (held && !editing) place();
-    }
-  }
+  const previous = p.clone();
+  if (!live()) dt = 0;
+  elapsed += dt;
+  for (let t = dt; t > 0; t -= 0.008) simulate(Math.min(t, 0.008));
+  const velocity = p
+    .clone()
+    .sub(previous)
+    .multiplyScalar(dt ? 1 / dt : 0);
+  velocity.y = 0;
+  velocity.applyAxisAngle(new V(0, 1, 0), -yaw);
   hero.rotation.y = yaw;
   aim();
   let b = candidate(),
@@ -740,6 +953,15 @@ function frame(now) {
   for (let piece of pieces.values()) {
     let obj = piece.obj;
     obj.visible = Math.hypot(piece.x - p.x, piece.z - p.z, piece.y - p.y) < 110;
+    if (piece.effect) {
+      const effect = piece.effect;
+      if (live())
+        effect.progress.value = Math.min(
+          1,
+          effect.progress.value + dt * (effect.kind === "edit" ? 6 : 3.7),
+        );
+      if (effect.progress.value === 1) piece.effect = null;
+    }
     if (!obj.visible || editing === piece) continue;
     let close =
       Math.abs(piece.x - p.x) < 6 &&
@@ -764,13 +986,20 @@ function frame(now) {
     : editing
       ? types[editing.t] +
         "   •   " +
-        (editing.t === 3 ? "Raise corners" : "Drag tiles") +
-        (editing.t === 2 ? "   •   " + label("Rotate") + " rotate" : "") +
+        (editing.t === 2
+          ? "Drag uphill  •  " +
+            label("Flip") +
+            " flip  •  " +
+            label("Rotate") +
+            " rotate"
+          : editing.t === 3
+            ? "Raise corners"
+            : "Drag tiles") +
         "   •   " +
         (release.checked ? "Release" : label("Edit")) +
         " to confirm   •   RMB reset"
       : bot
-        ? "Tab   •   Auto controls"
+        ? "Move or build to take over"
         : "";
   $("tip").hidden = !tip;
   $("tip").textContent = tip;
@@ -785,7 +1014,15 @@ function frame(now) {
   $("bearing").textContent = [-2, -1, 0, 1, 2]
     .map((i) => dirs[(((d + i) % 8) + 8) % 8])
     .join("   ·   ");
-  draw(walk, ground);
+  draw({
+    dt,
+    ground,
+    speed: velocity.length(),
+    sideways: velocity.x / 8,
+    forward: -velocity.z,
+    pitch,
+    editing: !!editing,
+  });
   requestAnimationFrame(frame);
 }
 respawn();

@@ -278,68 +278,278 @@ for (let i of [-26, 26]) {
 }
 export const hero = new T.Group();
 scene.add(hero);
-const white = 0xeaf4ff,
-  dark = 0x172036,
-  orange = 0xff5409,
-  blue = 0x00dcff;
-box(hero, dark, 0, 1.09, 0, 0.52, 0.67, 0.34);
-box(hero, white, 0, 1.22, 0, 0.65, 0.41, 0.39);
-box(hero, dark, 0, 1.18, 0.23, 0.44, 0.54, 0.18);
-box(hero, 0x445372, 0, 1.18, 0.33, 0.34, 0.4, 0.06);
-for (let i of [-1, 1])
-  box(hero, blue, i * 0.058, 1.19, 0.37, 0.049, 0.19, 0.02).rotation.z =
-    i * 0.55;
-box(hero, dark, 0, 1.74, 0.266, 0.4, 0.16, 0.14);
-box(hero, blue, 0, 1.74, 0.339, 0.26, 0.032, 0.014);
-for (let i of [-1, 1]) {
-  box(hero, dark, 0.316 * i, 1.71, 0, 0.09, 0.23, 0.21);
-  box(hero, blue, 0.364 * i, 1.71, 0, 0.018, 0.085, 0.075);
-  box(hero, orange, 0.415 * i, 1.26, 0.132, 0.15, 0.055, 0.05);
-  box(hero, 0x536584, i * 0.12, 1.05, 0.369, 0.054, 0.035, 0.018);
+export const playerHeight = 1.68;
+const suit = 0x152139,
+  carbon = 0x0d1428,
+  trim = 0x425975,
+  ivory = 0xe2eef4,
+  amber = 0xff5612,
+  glow = 0x00dcff,
+  skin = 0x99533c,
+  hair = 0x241a28;
+const body = joint(hero, 0, 0.82, 0),
+  torso = joint(body, 0, 0.1, 0);
+function joint(parent, x, y, z) {
+  const pivot = new T.Group();
+  pivot.position.set(x, y, z);
+  parent.add(pivot);
+  return pivot;
 }
-box(hero, white, 0, 1.727, 0, 0.34, 0.35, 0.33, ball);
-box(hero, dark, 0, 1.705, -0.03, 0.355, 0.19, 0.338, ball);
-box(hero, orange, 0, 1.47, 0, 0.41, 0.105, 0.34, ball);
-const scarf = box(hero, orange, -0.31, 1.23, 0.32, 0.15, 0.68, 0.051);
-scarf.rotation.z = -0.38;
-const legs = [];
+function oval(parent, color, x, y, z, width, height, depth) {
+  return box(parent, color, x, y, z, width / 2, height / 2, depth / 2, ball);
+}
+// Cross sections from the bottom up describe tailored clothing and tapered limbs.
+function profile(parent, color, sections) {
+  const vertices = [],
+    indices = [],
+    sides = 16;
+  sections.forEach(([y, width, depth, z = 0], row) => {
+    for (let i = 0; i < sides; i++) {
+      const a = (i * 2 * Math.PI) / sides;
+      vertices.push(
+        width * 0.5 * Math.sin(a),
+        y,
+        z + depth * 0.5 * Math.cos(a),
+      );
+      if (row) {
+        const a = (row - 1) * sides + i,
+          b = (row - 1) * sides + ((i + 1) % sides);
+        indices.push(a, b, a + sides, b, b + sides, a + sides);
+      }
+    }
+  });
+  const top = (sections.length - 1) * sides;
+  for (let i = 1; i < sides - 1; i++)
+    indices.push(0, i + 1, i, top, top + i, top + i + 1);
+  const geo = new T.BufferGeometry();
+  geo.setAttribute("position", new T.Float32BufferAttribute(vertices, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return box(parent, color, 0, 0, 0, 1, 1, 1, geo);
+}
+oval(body, suit, 0, 0.012, 0, 0.323, 0.224, 0.234);
+profile(torso, suit, [
+  [-0.055, 0.292, 0.2],
+  [0.053, 0.236, 0.17],
+  [0.2, 0.305, 0.203],
+  [0.32, 0.38, 0.222, -0.012],
+  [0.395, 0.395, 0.19],
+  [0.445, 0.17, 0.125],
+]);
+profile(torso, carbon, [
+  [-0.075, 0.325, 0.225],
+  [-0.024, 0.316, 0.216],
+]);
+for (let side of [-1, 1]) {
+  box(
+    torso,
+    trim,
+    side * 0.119,
+    -0.048,
+    0.078,
+    0.074,
+    0.066,
+    0.046,
+  ).rotation.y = side * 0.5;
+  box(
+    torso,
+    ivory,
+    side * 0.112,
+    0.256,
+    0.076,
+    0.042,
+    0.268,
+    0.021,
+  ).rotation.z = -side * 0.32;
+  box(
+    torso,
+    amber,
+    side * 0.082,
+    0.125,
+    0.072,
+    0.028,
+    0.143,
+    0.023,
+  ).rotation.z = -side * 0.25;
+}
+box(torso, carbon, 0, 0.274, 0.108, 0.162, 0.19, 0.043);
+for (let side of [-1, 1])
+  box(torso, glow, 0.024 * side, 0.29, 0.133, 0.016, 0.096, 0.008).rotation.z =
+    side * 0.55;
+box(torso, ivory, 0, 0.215, 0.134, 0.075, 0.008, 0.006);
+oval(torso, skin, 0, 0.455, 0, 0.113, 0.192, 0.12);
+oval(torso, amber, 0, 0.418, 0, 0.26, 0.098, 0.197);
+const scarf = joint(torso, -0.05, 0.417, 0.077);
+box(scarf, amber, 0, -0.148, 0, 0.083, 0.32, 0.017);
+box(scarf, ivory, 0, -0.255, 0.012, 0.084, 0.019, 0.005);
+const head = joint(torso, 0, 0.476, -0.012);
+oval(head, skin, 0, 0.135, -0.01, 0.181, 0.235, 0.208);
+oval(head, skin, 0, 0.086, -0.04, 0.147, 0.151, 0.153);
+oval(head, hair, 0, 0.17, 0.015, 0.205, 0.213, 0.225);
+oval(head, hair, 0, 0.134, 0.067, 0.173, 0.158, 0.116);
 for (let s of [-1, 1]) {
-  box(hero, orange, s * 0.334, 1.71, 0, 0.055, 0.13, 0.15);
-  let leg = new T.Group();
-  legs.push(leg);
-  hero.add(leg);
-  leg.position.set(0.161 * s, 0.83, 0);
-  box(leg, dark, 0, -0.35, 0, 0.24, 0.74, 0.27);
-  box(leg, white, 0, -0.56, 0, 0.25, 0.28, 0.28);
-  box(leg, dark, 0, -0.75, -0.05, 0.27, 0.16, 0.4);
-  box(leg, orange, 0, -0.67, 0, 0.26, 0.06, 0.3);
-  box(hero, white, s * 0.405, 1.27, 0, 0.155, 0.18, 0.19, ball);
-  box(hero, dark, s * 0.42, 1.12, -0.05, 0.19, 0.36, 0.22).rotation.x = 0.4;
-  box(hero, white, s * 0.42, 1.07, -0.29, 0.2, 0.19, 0.39).rotation.x = 0.36;
-  box(hero, dark, s * 0.42, 1.16, -0.52, 0.19, 0.2, 0.18);
+  oval(head, skin, 0.088 * s, 0.109, 0, 0.038, 0.063, 0.04);
+  oval(head, carbon, 0.101 * s, 0.12, 0.006, 0.032, 0.078, 0.067);
+  oval(head, glow, 0.117 * s, 0.119, 0.005, 0.007, 0.043, 0.038);
+  oval(head, hair, 0.088 * s, 0.174, -0.027, 0.038, 0.131, 0.079).rotation.x =
+    0.43;
+  oval(head, carbon, 0.039 * s, 0.13, -0.106, 0.029, 0.009, 0.01);
 }
-const plan = box(hero, 0x1277eb, -0.35, 1.32, -0.61, 0.66, 0.48, 0.025);
-plan.rotation.x = -0.47;
-for (let i = -2; i < 3; i++)
-  box(plan, 0x71faff, i * 0.18, 0, 0.55, 0.01, 0.93, 0.15);
-box(hero, orange, 0.42, 1.28, -0.53, 0.04, 0.48, 0.04).rotation.z = -0.48;
+oval(head, amber, 0, 0.222, 0.108, 0.116, 0.103, 0.083);
+const tail = joint(head, 0, 0.22, 0.125);
+profile(tail, hair, [
+  [-0.301, 0.015, 0.015, 0.047],
+  [-0.217, 0.074, 0.059, 0.066],
+  [-0.105, 0.116, 0.087, 0.071],
+  [-0.019, 0.105, 0.104, 0.045],
+  [0.034, 0.071, 0.077, 0.012],
+]);
+const limbs = [];
+for (let s of [-1, 1]) {
+  const thigh = joint(body, 0.088 * s, 0, 0),
+    shin = joint(thigh, 0, -0.38, 0);
+  profile(thigh, suit, [
+    [-0.385, 0.11, 0.109],
+    [-0.29, 0.13, 0.144],
+    [-0.128, 0.164, 0.19],
+    [0.009, 0.155, 0.176],
+  ]);
+  profile(thigh, s === 1 ? amber : trim, [
+    [-0.21, 0.153, 0.172],
+    [-0.17, 0.164, 0.184],
+  ]);
+  box(thigh, carbon, s * 0.073, -0.17, 0.008, 0.047, 0.143, 0.106);
+  oval(shin, carbon, 0, 0, 0, 0.116, 0.141, 0.136);
+  profile(shin, carbon, [
+    [-0.361, 0.079, 0.094],
+    [-0.272, 0.087, 0.109],
+    [-0.145, 0.121, 0.155, 0.011],
+    [-0.039, 0.109, 0.124],
+  ]);
+  box(shin, trim, 0, -0.136, 0.077, 0.052, 0.166, 0.024);
+  box(shin, glow, 0, -0.13, 0.09, 0.014, 0.097, 0.009);
+  const foot = joint(shin, 0, -0.348, 0);
+  oval(foot, ivory, 0, -0.024, -0.044, 0.121, 0.109, 0.228);
+  box(foot, carbon, 0, -0.07, -0.046, 0.124, 0.04, 0.239);
+  box(foot, amber, 0, -0.024, 0.067, 0.097, 0.041, 0.024);
+  const arm = joint(torso, s * 0.203, 0.355, 0),
+    elbow = joint(arm, 0, -0.264, 0),
+    hand = joint(elbow, 0, -0.238, 0);
+  profile(arm, suit, [
+    [-0.26, 0.084, 0.088],
+    [-0.114, 0.115, 0.127],
+    [0.003, 0.107, 0.128],
+  ]);
+  oval(arm, s < 0 ? ivory : amber, 0, -0.015, 0, 0.137, 0.138, 0.151);
+  profile(arm, skin, [
+    [-0.27, 0.082, 0.094],
+    [-0.171, 0.104, 0.11],
+  ]);
+  oval(elbow, skin, 0, 0, 0, 0.088, 0.096, 0.101);
+  profile(elbow, carbon, [
+    [-0.233, 0.066, 0.071],
+    [-0.18, 0.086, 0.092],
+    [-0.064, 0.104, 0.114],
+    [-0.02, 0.09, 0.092],
+  ]);
+  box(elbow, ivory, 0, -0.108, 0.042, 0.085, 0.139, 0.027);
+  box(elbow, amber, 0, -0.185, 0, 0.094, 0.024, 0.098);
+  oval(hand, carbon, 0, -0.042, 0, 0.082, 0.118, 0.093);
+  limbs.push({ s, thigh, shin, foot, arm, elbow, hand });
+}
+const plan = joint(limbs[0].hand, 0, -0.049, 0);
+box(plan, 0x116ad6, 0, -0.065, 0, 0.39, 0.284, 0.009);
+for (let i = -2; i <= 2; i++) {
+  box(plan, 0x84f7ff, i * 0.078, -0.065, 0.006, 0.004, 0.28, 0.003);
+  box(plan, 0x84f7ff, 0, -0.065 + i * 0.054, 0.006, 0.38, 0.004, 0.003);
+}
+box(limbs[1].hand, amber, 0, -0.045, 0, 0.024, 0.023, 0.255);
+box(limbs[1].hand, glow, 0, -0.045, 0.14, 0.018, 0.018, 0.04);
 const shadow = new T.Mesh(
-  new T.CircleGeometry(0.48, 32),
-  new T.MeshBasicMaterial({
-    color: 0x001124,
-    transparent: true,
-    opacity: 0.32,
-  }),
+  new T.CircleGeometry(0.32, 24),
+  new T.MeshBasicMaterial({ color: 0x001124, transparent: true, opacity: 0.3 }),
 );
 shadow.rotation.x = -Math.PI / 2;
 scene.add(shadow);
-export function draw(walk, ground) {
+let cycle = 0,
+  stride = 0,
+  clock = 0,
+  air = 0,
+  landing = 0,
+  wasAirborne = false,
+  action,
+  pose = 0;
+export function gesture(name) {
+  action = name;
+  pose = 1;
+}
+export function draw({ dt, ground, speed, sideways, forward, pitch, editing }) {
   sun.target.position.copy(hero.position);
   sun.position.copy(hero.position).add(new T.Vector3(40, 65, -30));
   sky.position.copy(cam.position);
-  legs.forEach((l, i) => (l.rotation.x = (i ? 1 : -1) * Math.sin(walk) * 0.68));
-  scarf.rotation.x = -0.21 - Math.abs(Math.sin(walk)) * 0.4;
+  clock += dt;
+  const airborne = hero.position.y > ground + 0.09;
+  if (wasAirborne && !airborne) landing = 1;
+  wasAirborne = airborne;
+  const blend = 1 - Math.exp(-dt * 17);
+  stride += (Math.min(1, speed / 6) - stride) * blend;
+  air += (Number(airborne) - air) * blend;
+  cycle += (forward < -0.1 ? -1 : 1) * dt * (8 + speed * 1.37);
+  pose = Math.max(0, pose - dt * 4.4);
+  const reach = Math.sin(Math.PI * pose),
+    writing = action === "edit" ? reach : 0;
+  const run = stride * (1 - air),
+    swing = Math.sin(cycle) * run;
+  const compression = 0.105 * Math.sin(landing * Math.PI);
+  landing = Math.max(0, landing - 4.3 * dt);
+  body.position.y =
+    0.82 +
+    0.029 * run * Math.abs(Math.sin(cycle)) +
+    0.005 * Math.sin(3 * clock) -
+    compression;
+  body.rotation.y = -0.16 * swing;
+  torso.rotation.set(
+    -0.17 * run - 0.08 * air - 0.6 * compression,
+    0.29 * swing - 0.34 * reach,
+    -0.12 * sideways,
+  );
+  head.rotation.set(0.48 * pitch + 0.12 * run, -0.16 * swing, 0.05 * sideways);
+  scarf.rotation.set(
+    -0.32 - 0.58 * stride - 0.13 * Math.sin(clock * 6),
+    0,
+    -0.44 - 0.13 * swing,
+  );
+  tail.rotation.x =
+    -0.14 - 0.41 * stride - 0.16 * Math.sin(cycle * 2) * run - 0.24 * air;
+  for (const { s, thigh, shin, foot, arm, elbow, hand } of limbs) {
+    const phase = s * Math.sin(cycle);
+    const knee =
+      0.12 +
+      run * (0.22 + Math.max(0, -s * Math.cos(cycle)) * 0.93) +
+      air * (s < 0 ? 0.8 : 1.12) +
+      compression * 7;
+    thigh.rotation.x =
+      0.07 +
+      run * (0.3 + phase * 0.74) +
+      air * (s < 0 ? 1.17 : 0.25) +
+      compression * 4;
+    thigh.rotation.z = 0.044 * s + sideways * (0.19 + 0.29 * phase);
+    shin.rotation.x = -knee;
+    foot.rotation.x = 0.67 * knee - thigh.rotation.x - 0.27 * air;
+    arm.rotation.z = s * (0.13 + 0.05 * run + 0.37 * air + 0.18 * reach);
+    arm.rotation.x =
+      0.22 -
+      0.42 * swing * s +
+      0.16 * air +
+      (s > 0 ? 0.85 : 0.26) * reach +
+      0.35 * Number(editing);
+    elbow.rotation.x =
+      1.13 + 0.24 * run + 0.16 * air + (s < 0 ? 0.43 : -0.37) * reach;
+    hand.rotation.y = s * writing * 0.74;
+  }
+  plan.rotation.set(-0.62 + reach * 0.37, -0.46, 0.18 - 0.23 * swing);
   shadow.position.copy(hero.position);
   shadow.position.y = ground + 0.022;
+  shadow.material.opacity = 0.28 * (1 - air);
   renderer.render(scene, cam);
 }

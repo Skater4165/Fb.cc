@@ -13,6 +13,7 @@ http
     const file = new Map([
       ["/", "index.html"],
       ["/game.js", "game.js"],
+      ["/builds.js", "builds.js"],
       ["/scene.js", "scene.js"],
       ["/three.module.js", "node_modules/three/build/three.module.js"],
       ["/three.core.js", "node_modules/three/build/three.core.js"],
