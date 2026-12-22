@@ -1,6 +1,6 @@
 import * as T from "./three.module.js";
 export const scene = new T.Scene(),
-  cam = new T.PerspectiveCamera(69, 1, 0.04, 600),
+  cam = new T.PerspectiveCamera(50, 1, 0.04, 600),
   renderer = new T.WebGLRenderer({ antialias: true });
 document.body.append(renderer.domElement);
 const gl = renderer.getContext(),
@@ -13,6 +13,15 @@ const software =
 
 onresize = () => {
   cam.aspect = innerWidth / innerHeight;
+  // Frame a horizontal 80-degree view at 16:9. Preserve vertical room
+  // for overhead and downward edits on narrower displays.
+  cam.fov = T.MathUtils.radToDeg(
+    2 *
+      Math.atan(
+        Math.tan(T.MathUtils.degToRad(40)) /
+          Math.min(16 / 9, Math.max(1.42, cam.aspect)),
+      ),
+  );
   cam.updateProjectionMatrix();
   renderer.setPixelRatio(
     Math.min(devicePixelRatio, software ? Math.min(1, 720 / innerWidth) : 1.6),
@@ -278,7 +287,9 @@ for (let i of [-26, 26]) {
 }
 export const hero = new T.Group();
 scene.add(hero);
-export const playerHeight = 1.68;
+const scale = 0.84;
+hero.scale.setScalar(scale);
+export const playerHeight = 1.68 * scale;
 const suit = 0x152139,
   carbon = 0x0d1428,
   trim = 0x425975,
@@ -466,7 +477,7 @@ for (let i = -2; i <= 2; i++) {
 box(limbs[1].hand, amber, 0, -0.045, 0, 0.024, 0.023, 0.255);
 box(limbs[1].hand, glow, 0, -0.045, 0.14, 0.018, 0.018, 0.04);
 const shadow = new T.Mesh(
-  new T.CircleGeometry(0.32, 24),
+  new T.CircleGeometry(0.26, 24),
   new T.MeshBasicMaterial({ color: 0x001124, transparent: true, opacity: 0.3 }),
 );
 shadow.rotation.x = -Math.PI / 2;

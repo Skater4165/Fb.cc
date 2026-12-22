@@ -212,10 +212,16 @@ try {
   await press("Tab");
   await page.fill("#token", fs.readFileSync(".owner-key", "utf8"));
   await page.click("#auth button");
+  await page.locator("#speed").waitFor({ state: "visible" });
   await page.locator("#speed").press("Home");
   assert.equal(await page.evaluate(() => state.stats[2]), 0.1);
   await page.locator("#speed").press("End");
   const before = await page.evaluate(() => [state.p.y, ...state.pieces.keys()]);
+  // Exercise a repeatable route while retaining live player physics.
+  await page.evaluate(() => {
+    let seed = 17;
+    Math.random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  });
   await page.click("#auto");
   await locked();
   await page.waitForFunction((height) => state.p.y > height + 0.3, before[0]);
@@ -227,11 +233,34 @@ try {
   );
   // Exercise the same physics substeps independently of the test machine's GPU speed.
   const run = await page.evaluate(() => {
-    for (let i = 0; i < 3000; i++) state.simulate(0.008);
-    return { height: state.p.y, edits: state.stats[1], running: state.auto };
+    let peak = state.p.y,
+      descent = 0,
+      gridFrames = 0;
+    const wallEdits = new Set();
+    for (let i = 0; i < 3750; i++) {
+      state.simulate(0.008);
+      if (state.grid) gridFrames++;
+      peak = Math.max(peak, state.p.y);
+      descent = Math.max(descent, peak - state.p.y);
+    }
+    for (const piece of state.pieces.values()) {
+      if (piece.t === 0 && piece.mask) wallEdits.add(piece.mask);
+    }
+    return {
+      height: state.p.y,
+      edits: state.stats[1],
+      running: state.auto,
+      descent,
+      gridFrames,
+      variations: wallEdits.size,
+    };
   });
   assert.ok(
     run.running && run.edits >= 10 && run.height > before[0] + 6,
+    JSON.stringify(run),
+  );
+  assert.ok(
+    run.descent >= 2.9 && run.gridFrames > 0 && run.variations > 1,
     JSON.stringify(run),
   );
   await press("w");

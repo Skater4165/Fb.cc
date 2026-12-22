@@ -101,7 +101,6 @@
       font-size: 12px;
     }
     #compass,
-    #bar,
     #tip,
     #target,
     #mode {
@@ -133,6 +132,8 @@
       );
     }
     #bar {
+      position: absolute;
+      right: 3%;
       bottom: 5%;
       gap: 7px;
     }
@@ -179,11 +180,14 @@
       margin-top: 4px;
     }
     #tips {
+      position: absolute;
+      right: 0;
+      bottom: 108px;
       text-align: right;
       line-height: 32px;
     }
     #tip {
-      bottom: calc(5% + 116px);
+      top: 18%;
       padding: 10px 18px;
       border-radius: 22px;
     }
@@ -200,6 +204,27 @@
       left: 50%;
       transform: translate(-50%, -50%);
       filter: drop-shadow(0 1px 2px #002);
+    }
+    #cross.editing {
+      stroke: #ffce56;
+      stroke-width: 3;
+    }
+    #cross circle {
+      display: none;
+    }
+    #cross.editing circle {
+      display: block;
+    }
+    #target:not(:empty) {
+      background: #0e2039c4;
+      padding: 6px 12px;
+      border-radius: 6px;
+      font-size: 12px;
+    }
+    @media (max-height: 550px) {
+      #tips {
+        display: none;
+      }
     }
     dialog {
       width: min(470px, 95vw);
@@ -256,8 +281,9 @@
       .slot {
         width: 60px;
       }
-      #bar {
-        left: 65%;
+      #tip {
+        font-size: 12px;
+        top: 20%;
       }
     }
   </style>
@@ -288,6 +314,7 @@
     </div>
     <div id="mode"></div>
     <svg id="cross" width="30" height="30" stroke="white" stroke-width="2.4">
+      <circle cx="15" cy="15" r="4" stroke-width="1.5" fill="none" />
       <path d="M15 3V10M15 20V27M3 15H10M20 15H27M14 15H16" />
     </svg>
     <div id="target"></div>

@@ -64,6 +64,7 @@ let binds = { ...defaults, ...savedBinds },
   brush,
   ghost,
   previewKey,
+  pilotPreview,
   bot,
   owner,
   rate = 1;
@@ -156,6 +157,8 @@ canvas.onclick = () => {
   if (!live()) play();
 };
 document.onpointerlockchange = () => {
+  // The lock event can arrive after the first inputs on resume.
+  if (live()) return;
   pressed.clear();
   held = false;
   brush = null;
@@ -179,7 +182,29 @@ function height(b, u, v, tile) {
     ? a * (1 - u) + c * (u - v) + e * v
     : a * (1 - v) + d * (v - u) + e * u;
 }
+// Three- and six-tile corner selections produce a single slanted edge.
+// The same plane clips the triangles and the player's collision samples.
+function cornerPlane(b) {
+  if (b.t !== 0) return;
+  return cornerCuts.get(b.mask);
+}
+const cornerCuts = new Map();
+for (const sx of [1, -1])
+  for (const sy of [1, -1])
+    for (const length of [2, 3]) {
+      let bits = 0;
+      for (let y = 0; y < length; y++)
+        for (let x = 0; x < length - y; x++) {
+          bits |= 1 << ((sx === 1 ? x : 2 - x) + 3 * (sy === 1 ? y : 2 - y));
+        }
+      cornerCuts.set(
+        bits,
+        (u, v) => (sx === 1 ? u : 1 - u) + (sy === 1 ? v : 1 - v) - length / 3,
+      );
+    }
 function hole(b, u, v) {
+  const plane = cornerPlane(b);
+  if (plane) return plane(u, v) < 0;
   return b.t < 3 && b.mask & bit(u, v, b.t ? 2 : 3);
 }
 function coord(b, u, v, tile) {
@@ -394,8 +419,9 @@ function mesh(b, style = "solid") {
       let u = i / n,
         v = j / n,
         s = 1 / n,
-        cut = hole(b, u, v);
-      if (solid && cut) continue;
+        cut = hole(b, u + s / 2, v + s / 2);
+      const plane = solid && cornerPlane(b);
+      if (solid && cut && !plane) continue;
       let corners = [
         [u, v],
         [u + s, v],
@@ -409,9 +435,17 @@ function mesh(b, style = "solid") {
             ? { ...b, path: undefined }
             : b;
       let points = corners.map(([x, y]) => coord(surface, x, y, i + j * n));
-      for (let k of b.t === 3 && !b.mask && i !== j
-        ? [0, 1, 3, 1, 2, 3]
-        : [0, 1, 2, 0, 2, 3]) {
+      const boundary = [0, 1, 2, 3].filter(
+        (k) => !plane || plane(...corners[k]) >= -1e-6,
+      );
+      if (boundary.length < 3) continue;
+      const indices =
+        boundary.length === 3
+          ? boundary
+          : b.t === 3 && !b.mask && i !== j
+            ? [0, 1, 3, 1, 2, 3]
+            : [0, 1, 2, 0, 2, 3];
+      for (const k of indices) {
         verts.push(...points[k]);
         panelUV.push(...corners[k]);
         uvs.push(
@@ -425,8 +459,12 @@ function mesh(b, style = "solid") {
               ][k]),
         );
       }
-      for (let k = 0; k < 4; k++)
-        lines.push(...points[k], ...points[(k + 1) % 4]);
+      boundary.forEach((k, i) =>
+        lines.push(
+          ...points[k],
+          ...points[boundary[(i + 1) % boundary.length]],
+        ),
+      );
     }
   function geom(a) {
     return new T.BufferGeometry().setAttribute(
@@ -501,14 +539,17 @@ function remove(b) {
 function candidate() {
   return targetPiece(p, yaw, pitch, tool, rot);
 }
+const shoulder = 0.57,
+  eye = 1.5,
+  boom = 3.44;
 function aim() {
   cam.rotation.set(pitch, yaw, 0, "YXZ");
   let focus = p
     .clone()
-    .add(new V(0.55, 1.52, 0).applyAxisAngle(new V(0, 1, 0), yaw));
+    .add(new V(shoulder, eye, 0).applyAxisAngle(new V(0, 1, 0), yaw));
   cam.position
     .copy(focus)
-    .add(new V(0, 0, 3.05).applyQuaternion(cam.quaternion));
+    .add(new V(0, 0, boom).applyQuaternion(cam.quaternion));
   cam.updateMatrixWorld();
   ray.setFromCamera({ x: 0, y: 0 }, cam);
 }
@@ -520,7 +561,7 @@ function hit() {
       nearby.push(b.obj);
   return ray
     .intersectObjects(nearby, false)
-    .find((h) => h.distance > 2.45 && h.distance <= reach + 3.05)?.object
+    .find((h) => h.distance > boom - 0.6 && h.distance <= reach + boom)?.object
     .userData.b;
 }
 function applyEdit(b, m, ramp) {
@@ -585,7 +626,7 @@ function paint(start) {
 function reset() {
   aim();
   let b = editing,
-    dist = reach + 3.05;
+    dist = reach + boom;
   if (!b)
     for (let item of pieces.values()) {
       if (
@@ -607,7 +648,11 @@ function reset() {
       let q = ray.ray.intersectPlane(plane, new V());
       if (!q) continue;
       let d = q.distanceTo(cam.position);
-      if (d > 2.45 && d < dist && uv(item, q).every((f) => f >= 0 && f <= 1)) {
+      if (
+        d > boom - 0.6 &&
+        d < dist &&
+        uv(item, q).every((f) => f >= 0 && f <= 1)
+      ) {
         dist = d;
         b = item;
       }
@@ -723,18 +768,18 @@ onwheel = (e) => {
 onmousemove = (e) => {
   if (!live() || bot) return;
   let f = $("sense").value * 0.00024;
-  let steps =
-    editing && held
-      ? clamp(
-          Math.ceil((Math.hypot(e.movementX, e.movementY) * f) / 0.045),
-          1,
-          32,
-        )
-      : 1;
+  let steps = held
+    ? clamp(
+        Math.ceil((Math.hypot(e.movementX, e.movementY) * f) / 0.045),
+        1,
+        32,
+      )
+    : 1;
   for (let i = 0; i < steps; i++) {
     yaw -= (e.movementX * f) / steps;
     pitch = clamp(pitch - (e.movementY * f) / steps, -1.46, 1.39);
     if (editing && held) paint(false);
+    else if (held) place();
   }
 };
 onkeyup = (e) => pressed.delete(e.code);
@@ -758,7 +803,7 @@ function respawn() {
   bot = null;
   finish();
   p.set(0, 0, 0);
-  yaw = vy = ground = rot = 0;
+  hero.rotation.y = yaw = vy = ground = rot = 0;
   pitch = -0.22;
   ui();
 }
@@ -856,6 +901,7 @@ $("speed").oninput = (e) => {
   }
 };
 function stopPilot() {
+  if (bot && editing) finish();
   bot = null;
   pressed.clear();
   held = false;
@@ -865,11 +911,42 @@ function startPilot() {
   finish();
   held = false;
   pressed.clear();
+  pilotPreview = null;
   bot = owner({
     p,
     yaw,
     pitch,
     facing,
+    shoulder,
+    eye,
+    coord,
+    cursor: {
+      aimAt(horizontal, vertical) {
+        yaw = horizontal;
+        pitch = vertical;
+        aim();
+      },
+      acquire(b) {
+        if (hit() !== b) return false;
+        selectPiece(b.t);
+        startEdit(b);
+        return true;
+      },
+      paintTile(index) {
+        if (!editing || tileUnderAim() !== 1 << index) return false;
+        paint(true);
+        return true;
+      },
+      confirm() {
+        finish(mask);
+      },
+      reset() {
+        if (editing) resetEdit(editing);
+      },
+      cancel() {
+        finish();
+      },
+    },
     DX,
     DZ,
     snap,
@@ -886,11 +963,6 @@ function startPilot() {
       selectPiece(b.t);
       put(b);
     },
-    edit(b, mask, dir = b.dir) {
-      if (!b || Math.hypot(b.x - p.x, b.z - p.z, b.y - p.y) > reach) return;
-      selectPiece(b.t);
-      if (applyEdit(b, mask, { dir, mask, path: undefined })) replace(b);
-    },
   });
   ui();
 }
@@ -905,6 +977,8 @@ function simulate(dt) {
   let velocity;
   if (bot) {
     const decision = bot(dt, ground);
+    pilotPreview = decision.preview;
+    if (pilotPreview) selectPiece(pilotPreview.t);
     yaw = decision.yaw;
     pitch = decision.pitch;
     if (decision.jump && vy === 0 && p.y <= ground + 0.05) vy = 7.6;
@@ -940,10 +1014,14 @@ function frame(now) {
     .multiplyScalar(dt ? 1 / dt : 0);
   velocity.y = 0;
   velocity.applyAxisAngle(new V(0, 1, 0), -yaw);
-  hero.rotation.y = yaw;
+  // Follow the reticle with the body, keeping fast edit flicks in the upper body.
+  const turn = yaw - hero.rotation.y;
+  hero.rotation.y +=
+    Math.atan2(Math.sin(turn), Math.cos(turn)) * (1 - Math.exp(-dt * 16));
   aim();
-  let b = candidate(),
-    key = editing || bot || pieces.has(id(b)) ? null : id(b) + b.dir;
+  const b = bot ? pilotPreview : candidate();
+  const key =
+    !b || editing || pieces.has(id(b)) ? null : id(b) + ":" + b.t + ":" + b.dir;
   if (key !== previewKey) {
     dispose(ghost);
     ghost = key ? mesh({ ...b, mask: 0 }, "preview") : null;
@@ -967,7 +1045,8 @@ function frame(now) {
       Math.abs(piece.x - p.x) < 6 &&
       Math.abs(piece.z - p.z) < 6 &&
       Math.abs(piece.y - p.y) < 6;
-    let fade = close && ray.intersectObject(obj, false)[0]?.distance < 2.7;
+    let fade =
+      close && ray.intersectObject(obj, false)[0]?.distance < boom - 0.29;
     obj.material.opacity = fade ? 0.09 : 0.94;
     obj.material.depthWrite = !fade;
     obj.children[0].visible = !fade;
@@ -981,25 +1060,26 @@ function frame(now) {
   $("target").textContent = aimed
     ? label("Edit") + "   EDIT " + types[aimed.t].toUpperCase()
     : "";
+  $("cross").classList.toggle("editing", !!editing);
   let tip = !live()
     ? "Click to play   •   WASD to move"
-    : editing
-      ? types[editing.t] +
-        "   •   " +
-        (editing.t === 2
-          ? "Drag uphill  •  " +
-            label("Flip") +
-            " flip  •  " +
-            label("Rotate") +
-            " rotate"
-          : editing.t === 3
-            ? "Raise corners"
-            : "Drag tiles") +
-        "   •   " +
-        (release.checked ? "Release" : label("Edit")) +
-        " to confirm   •   RMB reset"
-      : bot
-        ? "Move or build to take over"
+    : bot
+      ? ""
+      : editing
+        ? types[editing.t] +
+          "   •   " +
+          (editing.t === 2
+            ? "Drag uphill  •  " +
+              label("Flip") +
+              " flip  •  " +
+              label("Rotate") +
+              " rotate"
+            : editing.t === 3
+              ? "Raise corners"
+              : "Drag tiles") +
+          "   •   " +
+          (release.checked ? "Release" : label("Edit")) +
+          " to confirm   •   RMB reset"
         : "";
   $("tip").hidden = !tip;
   $("tip").textContent = tip;

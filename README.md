@@ -17,7 +17,7 @@ Single-player desktop freebuilding sandbox. Requires Node 20+, a WebGL 2 browser
 | Right mouse in edit | Restore the current piece |
 | Tab | Settings, rebind keys, sensitivity, respawn and clear arena |
 
-Walls use a 3×3 cut grid. Drag down the middle two lower tiles for a doorway. Floors use a 2×2 cut grid. Cone edits raise selected corners. Gold outlines mark the tile under your crosshair and X marks show your selection. Right click restores the original shape and direction. To climb, face forward, equip a ramp, hold build and walk forward. Aim level for distant walls and floors, down for nearby pieces, or up for overhead pieces. Building is unrestricted by resources or structural support. The arena is temporary and resets on reload.
+Walls use a 3×3 cut grid. Drag down the middle two lower tiles for a doorway. Select three or six tiles in a staircase pattern against a corner for a diagonal cut. Floors use a 2×2 cut grid. Cone edits raise selected corners. Gold outlines mark the tile under your crosshair and X marks show your selection. Right click restores the original shape and direction. To climb, face forward, equip a ramp, hold build and walk forward. Aim level for distant walls and floors, down for nearby pieces, or up for overhead pieces. Building is unrestricted by resources or structural support. The arena is temporary and resets on reload.
 
 ## Directional ramp edits
 
@@ -27,7 +27,7 @@ In Settings, click a binding and press the new key or mouse button. Mouse 4 and 
 
 ## Owner
 
-The server generates a private file named `.owner-key` at first launch. Copy its contents into Settings → Owner key. Keep the file private. Use HTTPS if hosting remotely. Reload to lock the controls. Auto-freebuild starts where you stand. The pilot plans its next tile using nearby walls, slopes and overhead pieces, and can edit existing builds. Move, build, or stop it in Settings to take over. Time scale affects movement, animations, the pilot and the session clock.
+The server generates a private file named `.owner-key` at first launch. Copy its contents into Settings → Owner key. Keep the file private. Use HTTPS if hosting remotely. Reload to lock the controls. Auto-freebuild starts where you stand. The pilot aims the crosshair at each edit tile, opens and resets windows, links overhead edits, and turns onto protected ramps. After gaining height it can place a catch floor, edit down one or two levels, close the opening overhead and climb again. It can edit existing builds. Move, build, or stop it in Settings to take over. Time scale affects movement, animations, the pilot and the session clock.
 
 Only the authenticated browser gets the pilot module and unlocks the slider. This is a local simulation. Users with developer tools can modify their own physics. There is no shared competitive server or anti-cheat.
 
