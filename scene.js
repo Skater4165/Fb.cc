@@ -488,13 +488,24 @@ let cycle = 0,
   air = 0,
   landing = 0,
   wasAirborne = false,
+  slide = 0,
   action,
   pose = 0;
 export function gesture(name) {
   action = name;
   pose = 1;
 }
-export function draw({ dt, ground, speed, sideways, forward, pitch, editing }) {
+export function draw({
+  dt,
+  ground,
+  speed,
+  sideways,
+  forward,
+  pitch,
+  editing,
+  crouch,
+  sliding,
+}) {
   sun.target.position.copy(hero.position);
   sun.position.copy(hero.position).add(new T.Vector3(40, 65, -30));
   sky.position.copy(cam.position);
@@ -509,22 +520,28 @@ export function draw({ dt, ground, speed, sideways, forward, pitch, editing }) {
   pose = Math.max(0, pose - dt * 4.4);
   const reach = Math.sin(Math.PI * pose),
     writing = action === "edit" ? reach : 0;
-  const run = stride * (1 - air),
+  slide += (Number(sliding) - slide) * blend;
+  const run = stride * (1 - air) * (1 - slide),
     swing = Math.sin(cycle) * run;
   const compression = 0.105 * Math.sin(landing * Math.PI);
   landing = Math.max(0, landing - 4.3 * dt);
   body.position.y =
-    0.82 +
+    0.82 -
+    0.45 * crouch +
     0.029 * run * Math.abs(Math.sin(cycle)) +
     0.005 * Math.sin(3 * clock) -
     compression;
-  body.rotation.y = -0.16 * swing;
+  body.rotation.y = -0.16 * swing + 0.32 * slide;
   torso.rotation.set(
-    -0.17 * run - 0.08 * air - 0.6 * compression,
+    -0.17 * run - 0.08 * air - 0.6 * compression - 0.56 * crouch + 0.76 * slide,
     0.29 * swing - 0.34 * reach,
     -0.12 * sideways,
   );
-  head.rotation.set(0.48 * pitch + 0.12 * run, -0.16 * swing, 0.05 * sideways);
+  head.rotation.set(
+    0.48 * pitch + 0.12 * run + 0.38 * crouch - 0.65 * slide,
+    -0.16 * swing,
+    0.05 * sideways,
+  );
   scarf.rotation.set(
     -0.32 - 0.58 * stride - 0.13 * Math.sin(clock * 6),
     0,
@@ -545,8 +562,15 @@ export function draw({ dt, ground, speed, sideways, forward, pitch, editing }) {
       air * (s < 0 ? 1.17 : 0.25) +
       compression * 4;
     thigh.rotation.z = 0.044 * s + sideways * (0.19 + 0.29 * phase);
-    shin.rotation.x = -knee;
-    foot.rotation.x = 0.67 * knee - thigh.rotation.x - 0.27 * air;
+    // Fold the leg at both joints so the boot stays near the ground.
+    thigh.rotation.x += (1.2 + phase * run * 0.23 - thigh.rotation.x) * crouch;
+    shin.rotation.x = -knee + (knee - 2.35) * crouch;
+    if (s > 0) {
+      thigh.rotation.x += 0.2 * slide;
+      shin.rotation.x += 2.16 * slide;
+    }
+    foot.rotation.x =
+      -(0.67 + 0.33 * crouch) * shin.rotation.x - thigh.rotation.x - 0.27 * air;
     arm.rotation.z = s * (0.13 + 0.05 * run + 0.37 * air + 0.18 * reach);
     arm.rotation.x =
       0.22 -

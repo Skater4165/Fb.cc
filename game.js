@@ -2,7 +2,11 @@ import {
   facing,
   snap,
   clamp,
-  rampHeight,
+  bit,
+  cornerPlane,
+  height,
+  hole,
+  uv,
   rampStroke,
   rotateRamp,
   reverseRamp,
@@ -12,6 +16,7 @@ import {
   DZ,
   reach,
 } from "./builds.js";
+import { createMotion } from "./movement.js";
 import * as T from "./three.module.js";
 import {
   hero,
@@ -27,6 +32,7 @@ const $ = (id) => document.getElementById(id),
   p = hero.position,
   ray = new T.Raycaster(),
   pieces = new Map(),
+  motion = createMotion(p, pieces, playerHeight),
   pressed = new Set();
 const types = ["Wall", "Floor", "Ramp", "Cone"],
   defaults = {
@@ -44,6 +50,7 @@ const types = ["Wall", "Floor", "Ramp", "Cone"],
     Back: "KeyS",
     Right: "KeyD",
     Sprint: "ShiftLeft",
+    Crouch: "KeyZ",
     Reset: "KeyG",
   };
 const savedBinds = JSON.parse(localStorage.binds || "{}");
@@ -53,8 +60,6 @@ let binds = { ...defaults, ...savedBinds },
   yaw = 0,
   pitch = -0.26,
   rot = 0,
-  vy = 0,
-  ground = 0,
   elapsed = 0,
   builds = 0,
   edits = 0,
@@ -68,12 +73,18 @@ let binds = { ...defaults, ...savedBinds },
   bot,
   owner,
   rate = 1;
-// Older profiles may already use B for another action.
-if (!savedBinds.Flip && Object.values(savedBinds).includes(defaults.Flip)) {
-  binds.Flip =
-    Object.values(defaults).find(
-      (code) => !Object.values(savedBinds).includes(code),
-    ) ?? "KeyT";
+// Preserve older bind profiles if a newly added default is already taken.
+for (const action of ["Flip", "Crouch"]) {
+  if (
+    !savedBinds[action] &&
+    Object.values(savedBinds).includes(defaults[action])
+  ) {
+    const used = new Set(Object.values(binds));
+    binds[action] = [
+      ...Object.values(defaults),
+      ..."TYUIOPHJKNM".split("").map((k) => "Key" + k),
+    ].find((code) => !used.has(code));
+  }
 }
 const panel = $("panel"),
   canvas = renderer.domElement,
@@ -170,43 +181,6 @@ window.onblur = () => {
 const id = (b) =>
   [b.t === 0 ? "w" + b.axis : b.t === 1 ? "f" : "s", b.x, b.y, b.z].join(":");
 
-const bit = (u, v, n) =>
-  1 <<
-  (clamp(Math.floor(u * n), 0, n - 1) + n * clamp(Math.floor(v * n), 0, n - 1));
-function height(b, u, v, tile) {
-  if (b.t === 1) return 0;
-  if (b.t === 3 && !b.mask) return 3 * Math.min(u, v, 1 - u, 1 - v);
-  if (b.t === 2) return rampHeight(b, u, v, tile);
-  let [a, c, d, e] = [1, 2, 4, 8].map((i) => (b.mask & i ? 3 : 0));
-  return v < u
-    ? a * (1 - u) + c * (u - v) + e * v
-    : a * (1 - v) + d * (v - u) + e * u;
-}
-// Three- and six-tile corner selections produce a single slanted edge.
-// The same plane clips the triangles and the player's collision samples.
-function cornerPlane(b) {
-  if (b.t !== 0) return;
-  return cornerCuts.get(b.mask);
-}
-const cornerCuts = new Map();
-for (const sx of [1, -1])
-  for (const sy of [1, -1])
-    for (const length of [2, 3]) {
-      let bits = 0;
-      for (let y = 0; y < length; y++)
-        for (let x = 0; x < length - y; x++) {
-          bits |= 1 << ((sx === 1 ? x : 2 - x) + 3 * (sy === 1 ? y : 2 - y));
-        }
-      cornerCuts.set(
-        bits,
-        (u, v) => (sx === 1 ? u : 1 - u) + (sy === 1 ? v : 1 - v) - length / 3,
-      );
-    }
-function hole(b, u, v) {
-  const plane = cornerPlane(b);
-  if (plane) return plane(u, v) < 0;
-  return b.t < 3 && b.mask & bit(u, v, b.t ? 2 : 3);
-}
 function coord(b, u, v, tile) {
   if (!b.t)
     return new V(
@@ -216,12 +190,6 @@ function coord(b, u, v, tile) {
     );
   return new V(b.x + 4 * u - 2, b.y + height(b, u, v, tile), b.z + 4 * v - 2);
 }
-function uv(b, q) {
-  return [
-    (!b.t && b.axis ? q.z - b.z : q.x - b.x) / 4 + 0.5,
-    b.t ? (q.z - b.z) / 4 + 0.5 : (q.y - b.y) / 3,
-  ];
-}
 // The edit surface stays intact while dragging, including over existing holes.
 // UV coordinates use the same world-space axes as collision and tile selection.
 function editMaterial(n) {
@@ -229,7 +197,9 @@ function editMaterial(n) {
     side: T.DoubleSide,
     transparent: true,
     depthWrite: false,
-    depthTest: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -4,
+    polygonOffsetUnits: -4,
     uniforms: {
       size: { value: n },
       selection: { value: mask },
@@ -266,8 +236,11 @@ vec3 color=mix(vec3(.015,.27,.78),vec3(.04,.62,1.),.25+.6*local.y);
 if(marked)color=vec3(.18,.24,.33);
 if(focus)color+=vec3(.02,.16,.18);
 // The cross marks the two full-width drag zones.
-if(segments>0 && min(abs(tileUV.x-.5),abs(tileUV.y-.5))<.16)
-  color=mix(color,vec3(.38,.85,1.),.22);
+if(segments>0) {
+  float rail = min(abs(tileUV.x-.5),abs(tileUV.y-.5));
+  if(rail<.16) color=mix(color,vec3(.38,.85,1.),.32);
+  if(abs(rail-.16)<.003) color=vec3(.7,.94,1.);
+}
 float diagonal=abs(dist.x-dist.y);
 if(marked && segments==0)color=mix(color,vec3(.83,.9,1.),1.-smoothstep(.004,.009+aa,diagonal));
 float line=focus?.022:.008;
@@ -335,7 +308,15 @@ function buildTexture(preview) {
 }
 const panelTexture = buildTexture(false),
   blueprint = buildTexture(true);
-let rampDraft, stroke;
+let rampDraft, stroke, draftMesh, draftKey;
+function previewShape() {
+  const ramp = editing.t === 2 ? rampDraft : null;
+  const key = [mask, ramp?.dir, ramp?.path].join(":");
+  if (key === draftKey) return;
+  dispose(draftMesh);
+  draftMesh = mask === 15 ? null : mesh({ ...editing, ...ramp, mask }, "draft");
+  draftKey = key;
+}
 function showRampDraft(draft) {
   rampDraft = draft;
   mask = draft.mask;
@@ -358,12 +339,14 @@ function showRampDraft(draft) {
   }
   points.forEach(([u, v], i) => uniforms.arrow.value[i].set(u, v));
   uniforms.segments.value = points.length - 1;
+  previewShape();
 }
 function startEdit(b) {
   editing = b;
   mask = b.mask;
   held = false;
   replace(b);
+  if (b.t === 3) previewShape();
   if (b.t === 2) showRampDraft({ dir: b.dir, mask: b.mask, path: b.path });
 }
 function resetEdit(b) {
@@ -407,6 +390,7 @@ function buildShading(material, effect) {
   };
 }
 function mesh(b, style = "solid") {
+  const draft = style === "draft";
   let n = b.t ? 2 : 3,
     verts = [],
     panelUV = [],
@@ -414,6 +398,9 @@ function mesh(b, style = "solid") {
     lines = [],
     grid = style === "edit",
     solid = style === "solid";
+  // Ramps and cones paint on a flat footprint. Keep the actual slope
+  // for physics and the draft, independent of this pointer target.
+  const surface = grid && b.t >= 2 ? { ...b, t: 1 } : b;
   for (let j = 0; j < n; j++)
     for (let i = 0; i < n; i++) {
       let u = i / n,
@@ -421,19 +408,13 @@ function mesh(b, style = "solid") {
         s = 1 / n,
         cut = hole(b, u + s / 2, v + s / 2);
       const plane = solid && cornerPlane(b);
-      if (solid && cut && !plane) continue;
+      if ((solid || draft) && cut && !plane) continue;
       let corners = [
         [u, v],
         [u + s, v],
         [u + s, v + s],
         [u, v + s],
       ];
-      let surface =
-        grid && b.t === 3
-          ? { ...b, t: 1 }
-          : grid && b.t === 2
-            ? { ...b, path: undefined }
-            : b;
       let points = corners.map(([x, y]) => coord(surface, x, y, i + j * n));
       const boundary = [0, 1, 2, 3].filter(
         (k) => !plane || plane(...corners[k]) >= -1e-6,
@@ -442,7 +423,7 @@ function mesh(b, style = "solid") {
       const indices =
         boundary.length === 3
           ? boundary
-          : b.t === 3 && !b.mask && i !== j
+          : b.t === 3 && i !== j
             ? [0, 1, 3, 1, 2, 3]
             : [0, 1, 2, 0, 2, 3];
       for (const k of indices) {
@@ -458,6 +439,15 @@ function mesh(b, style = "solid") {
                 [0, 1],
               ][k]),
         );
+      }
+      // Split each cone quadrant along its corner-to-center diagonal.
+      // Outline the crease only where the two triangles are non-coplanar.
+      if (
+        b.t === 3 &&
+        Math.abs(points[0].y + points[2].y - points[1].y - points[3].y) > 1e-5
+      ) {
+        const k = i === j ? 0 : 1;
+        lines.push(...points[k], ...points[k + 2]);
       }
       boundary.forEach((k, i) =>
         lines.push(
@@ -480,11 +470,11 @@ function mesh(b, style = "solid") {
           map: solid ? panelTexture : blueprint,
           side: T.DoubleSide,
           transparent: true,
-          opacity: solid ? 0.94 : 0.58,
+          opacity: solid ? 0.94 : draft ? 0.18 : 0.58,
           depthWrite: solid,
           polygonOffset: true,
-          polygonOffsetFactor: 1,
-          polygonOffsetUnits: 1,
+          polygonOffsetFactor: b.y === 0 ? -1 : 1,
+          polygonOffsetUnits: b.y === 0 ? -1 : 1,
         }),
   );
   if (grid) obj.renderOrder = 100;
@@ -492,9 +482,28 @@ function mesh(b, style = "solid") {
     obj.add(
       new T.LineSegments(
         geom(lines),
-        new T.LineBasicMaterial({ color: solid ? 0x315776 : 0xc4ffff }),
+        new T.LineBasicMaterial({
+          color: solid ? 0x315776 : 0xc4ffff,
+          transparent: draft,
+          opacity: draft ? 0.85 : 1,
+        }),
       ),
     );
+  if (draft) {
+    obj.renderOrder = 90;
+    obj.children[0].renderOrder = 101;
+  }
+  if (b.t === 3 && !grid) {
+    obj.geometry.computeVertexNormals();
+    const normals = obj.geometry.getAttribute("normal");
+    const colors = [];
+    for (let i = 0; i < normals.count; i++) {
+      const strength = 0.83 + 0.21 * normals.getX(i) - 0.17 * normals.getZ(i);
+      colors.push(strength, strength, strength);
+    }
+    obj.geometry.setAttribute("color", new T.Float32BufferAttribute(colors, 3));
+    obj.material.vertexColors = true;
+  }
   if (solid) {
     obj.geometry.setAttribute(
       "panelUV",
@@ -526,6 +535,7 @@ function put(b) {
   b.originalDir = b.dir;
   b.mask = 0;
   pieces.set(k, b);
+  motion.changed(b);
   animate(b, "place");
   replace(b);
   builds++;
@@ -537,7 +547,7 @@ function remove(b) {
   pieces.delete(id(b));
 }
 function candidate() {
-  return targetPiece(p, yaw, pitch, tool, rot);
+  return targetPiece(p, yaw, pitch, tool, rot, motion.support, motion.falling);
 }
 const shoulder = 0.57,
   eye = 1.5,
@@ -546,7 +556,12 @@ function aim() {
   cam.rotation.set(pitch, yaw, 0, "YXZ");
   let focus = p
     .clone()
-    .add(new V(shoulder, eye, 0).applyAxisAngle(new V(0, 1, 0), yaw));
+    .add(
+      new V(shoulder, eye - motion.crouch * 0.56, 0).applyAxisAngle(
+        new V(0, 1, 0),
+        yaw,
+      ),
+    );
   cam.position
     .copy(focus)
     .add(new V(0, 0, boom).applyQuaternion(cam.quaternion));
@@ -559,37 +574,21 @@ function hit() {
   for (let b of pieces.values())
     if (b.obj.visible && Math.hypot(b.x - p.x, b.z - p.z, b.y - p.y) < 9)
       nearby.push(b.obj);
-  return ray
+  const solid = ray
     .intersectObjects(nearby, false)
-    .find((h) => h.distance > boom - 0.6 && h.distance <= reach + boom)?.object
-    .userData.b;
+    .find((h) => h.distance > boom - 0.6 && h.distance <= reach + boom);
+  // Sight through an opening first (for chained edits). When nothing is
+  // behind it, let the player reselect the piece through its missing tile.
+  return solid?.object.userData.b ?? editedTarget();
 }
 function applyEdit(b, m, ramp) {
   if (m === (b.t ? 15 : 511)) return false;
   const changedRamp =
     b.t === 2 && (b.dir !== ramp.dir || String(b.path) !== String(ramp.path));
   if (m === b.mask && !changedRamp) return false;
-  if (b.t === 2) {
-    const [u, v] = uv(b, p);
-    const onSlope =
-      u >= 0 &&
-      u <= 1 &&
-      v >= 0 &&
-      v <= 1 &&
-      !hole(b, u, v) &&
-      Math.abs(p.y - b.y - height(b, u, v)) < 0.08;
-    Object.assign(b, ramp);
-    // A flip through the player's legs must leave the feet on the new
-    // surface. A newly opened lane or a slope above the head allows a drop.
-    if (onSlope && !hole(b, u, v)) {
-      const top = b.y + height(b, u, v);
-      if (top > p.y && top < p.y + playerHeight) {
-        p.y = ground = top;
-        vy = 0;
-      }
-    }
-  }
+  if (b.t === 2) Object.assign(b, ramp);
   b.mask = m;
+  motion.changed(b);
   edits++;
   tone(880);
   animate(b, "edit");
@@ -601,11 +600,17 @@ function finish(m) {
   editing = null;
   brush = null;
   stroke = null;
+  dispose(draftMesh);
+  draftMesh = draftKey = null;
   if (m !== undefined) applyEdit(b, m, rampDraft);
   replace(b);
 }
 function paint(start) {
   aim();
+  if (start) {
+    stroke = null;
+    brush = null;
+  }
   if (editing.t === 2) {
     const point = ray.intersectObject(editing.obj, false)[0]?.point;
     if (!point) return;
@@ -613,52 +618,60 @@ function paint(start) {
     showRampDraft(rampStroke(stroke, ...uv(editing, point), stroke.initialDir));
     return;
   }
-  let i = tileUnderAim();
-  if (!i) return;
+  const intersection = ray.intersectObject(editing.obj, false)[0];
+  if (!intersection) return;
+  const [u, v] = uv(editing, intersection.point);
+  // A diagonal cone stroke may briefly graze a third quadrant while
+  // crossing the center seam. Leave a small dead zone for that transition.
+  if (editing.t === 3 && !start && Math.hypot(u - 0.5, v - 0.5) < 0.055) return;
+  const i = bit(u, v, editing.t ? 2 : 3);
   if (start || brush === null) brush = !(mask & i);
   let next = brush ? mask | i : mask & ~i;
   if (mask !== next) {
     mask = next;
     editing.obj.material.uniforms.selection.value = mask;
+    if (editing.t === 3) previewShape();
   }
 }
 // Reset can target the gap left by an edit, even with a second piece behind it.
+function editedTarget() {
+  let nearest,
+    dist = reach + boom;
+  for (const item of pieces.values()) {
+    if (
+      (!item.mask && !item.path && item.dir === item.originalDir) ||
+      Math.hypot(item.x - p.x, item.y - p.y, item.z - p.z) > 9
+    )
+      continue;
+    // Hit the true folded surface before considering the intact footprint.
+    const face = ray
+      .intersectObject(item.obj, false)
+      .find((h) => h.distance > boom - 0.6);
+    if (face && face.distance < dist) {
+      nearest = item;
+      dist = face.distance;
+    }
+    const axis = item.t ? "y" : item.axis ? "x" : "z";
+    const normal = new V();
+    normal[axis] = 1;
+    const plane = new T.Plane(normal, -item[axis]);
+    const q = ray.ray.intersectPlane(plane, new V());
+    if (!q) continue;
+    const d = q.distanceTo(cam.position);
+    if (
+      d > boom - 0.6 &&
+      d < dist &&
+      uv(item, q).every((f) => f >= 0 && f <= 1)
+    ) {
+      nearest = item;
+      dist = d;
+    }
+  }
+  return nearest;
+}
 function reset() {
   aim();
-  let b = editing,
-    dist = reach + boom;
-  if (!b)
-    for (let item of pieces.values()) {
-      if (
-        (!item.mask && !item.path && item.dir === item.originalDir) ||
-        Math.abs(item.y - p.y) > 7
-      )
-        continue;
-      let axis = item.t ? "y" : item.axis ? "x" : "z";
-      let normal = new V();
-      normal[axis] = 1;
-      if (item.t === 2)
-        normal
-          .set([0, -0.75, 0, 0.75][item.dir], 1, [0.75, 0, -0.75, 0][item.dir])
-          .normalize();
-      let plane = new T.Plane().setFromNormalAndCoplanarPoint(
-        normal,
-        coord(item, 0.5, 0.5),
-      );
-      let q = ray.ray.intersectPlane(plane, new V());
-      if (!q) continue;
-      let d = q.distanceTo(cam.position);
-      if (
-        d > boom - 0.6 &&
-        d < dist &&
-        uv(item, q).every((f) => f >= 0 && f <= 1)
-      ) {
-        dist = d;
-        b = item;
-      }
-    }
-  b ??= hit();
-  resetEdit(b);
+  resetEdit(editing ?? editedTarget());
 }
 function place() {
   put(candidate());
@@ -724,7 +737,7 @@ function actionDown(code) {
       tone(185);
     }
   }
-  if (action === "Jump" && Math.abs(p.y - ground) < 0.08 && vy <= 0) vy = 8.9;
+  if (action === "Jump") motion.jump();
 }
 oncontextmenu = (e) => e.preventDefault();
 const mouseCodes = ["", "Mouse3", "Mouse2", "Mouse4", "Mouse5"];
@@ -803,7 +816,8 @@ function respawn() {
   bot = null;
   finish();
   p.set(0, 0, 0);
-  hero.rotation.y = yaw = vy = ground = rot = 0;
+  motion.reset();
+  hero.rotation.y = yaw = rot = 0;
   pitch = -0.22;
   ui();
 }
@@ -814,68 +828,6 @@ function clearArena() {
 }
 $("spawn").onclick = respawn;
 $("clear").onclick = clearArena;
-function move(dt, step) {
-  let near = [];
-  for (let b of pieces.values())
-    if (
-      Math.abs(b.x - p.x) < 3 &&
-      Math.abs(b.z - p.z) < 3 &&
-      Math.abs(b.y - p.y) < 4.5
-    )
-      near.push(b);
-  for (let axis of ["x", "z"]) {
-    let old = p[axis];
-    p[axis] += step[axis];
-    for (let b of near) {
-      if (!b.t) {
-        let dist = Math.abs(p[axis] - b[axis]);
-        if (
-          (axis === "x") !== !!b.axis ||
-          dist >= 0.25 ||
-          dist >= Math.abs(old - b[axis])
-        )
-          continue;
-        let [u, v] = uv(b, p);
-        for (let du of [-0.055, 0, 0.055])
-          for (let dv of [0.04, 0.34, (playerHeight - 0.04) / 3]) {
-            if (
-              u + du >= 0 &&
-              u + du < 1 &&
-              v + dv >= 0 &&
-              v + dv < 1 &&
-              !hole(b, u + du, v + dv)
-            )
-              p[axis] = old;
-          }
-      } else {
-        let [u, v] = uv(b, p);
-        if (u < 0 || v < 0 || u > 1 || v > 1 || hole(b, u, v)) continue;
-        let h = b.y + height(b, u, v);
-        if (h > p.y + 0.28 && h < p.y + playerHeight) p[axis] = old;
-      }
-    }
-  }
-  ground = Math.max(Math.abs(p.x), Math.abs(p.z)) <= 26 ? 0 : -100;
-  vy -= 23 * dt;
-  let next = p.y + vy * dt;
-  for (let b of near)
-    if (b.t) {
-      let [u, v] = uv(b, p);
-      if (u < 0 || v < 0 || u > 1 || v > 1 || hole(b, u, v)) continue;
-      let h = b.y + height(b, u, v);
-      if (h <= p.y + 0.28) ground = Math.max(h, ground);
-      else if (p.y + playerHeight <= h && next + playerHeight >= h) {
-        next = h - playerHeight;
-        vy = 0;
-      }
-    }
-  if (next <= ground || (vy < 0 && p.y - ground < 0.06 && p.y >= ground)) {
-    next = ground;
-    vy = 0;
-  }
-  p.y = next;
-  if (p.y < -10) respawn();
-}
 $("auth").onsubmit = async (e) => {
   e.preventDefault();
   let r = await fetch("owner.js", {
@@ -976,12 +928,12 @@ function simulate(dt) {
   const down = (k) => +pressed.has(binds[k]);
   let velocity;
   if (bot) {
-    const decision = bot(dt, ground);
+    const decision = bot(dt, motion.ground);
     pilotPreview = decision.preview;
     if (pilotPreview) selectPiece(pilotPreview.t);
     yaw = decision.yaw;
     pitch = decision.pitch;
-    if (decision.jump && vy === 0 && p.y <= ground + 0.05) vy = 7.6;
+    if (decision.jump) motion.jump();
     velocity = new V(decision.x, 0, decision.z);
   } else {
     velocity = new V(
@@ -993,7 +945,8 @@ function simulate(dt) {
       .applyAxisAngle(new V(0, 1, 0), yaw)
       .multiplyScalar(down("Sprint") ? 8 : 6);
   }
-  move(dt, velocity.multiplyScalar(dt));
+  motion.step(dt, velocity, !!bot, !bot && !!down("Crouch"));
+  if (p.y < -10) respawn();
   if (held && !editing && !bot) place();
 }
 let last = performance.now();
@@ -1027,6 +980,7 @@ function frame(now) {
     ghost = key ? mesh({ ...b, mask: 0 }, "preview") : null;
     previewKey = key;
   }
+  let phasing = false;
   // Fade panels between the third-person camera and its focus.
   for (let piece of pieces.values()) {
     let obj = piece.obj;
@@ -1047,15 +1001,22 @@ function frame(now) {
       Math.abs(piece.y - p.y) < 6;
     let fade =
       close && ray.intersectObject(obj, false)[0]?.distance < boom - 0.29;
-    obj.material.opacity = fade ? 0.09 : 0.94;
-    obj.material.depthWrite = !fade;
-    obj.children[0].visible = !fade;
+    phasing ||= piece.phased;
+    obj.material.opacity = piece.phased ? 0.26 : fade ? 0.09 : 0.94;
+    obj.material.depthWrite = !fade && !piece.phased;
+    obj.children[0].visible = !fade || piece.phased;
+    if (obj.userData.phased !== piece.phased) {
+      obj.userData.phased = piece.phased;
+      obj.material.color.setHex(piece.phased ? 0xffbb57 : 0xffffff);
+      obj.children[0].material.color.setHex(piece.phased ? 0xffc04f : 0x315776);
+    }
   }
   if (editing) {
     let uniforms = editing.obj.material.uniforms;
     uniforms.hover.value = tileUnderAim();
     if (held && uniforms.hover.value) paint(false);
   }
+  $("phase").hidden = !live() || !phasing;
   let aimed = live() && !editing && !bot && hit();
   $("target").textContent = aimed
     ? label("Edit") + "   EDIT " + types[aimed.t].toUpperCase()
@@ -1069,7 +1030,10 @@ function frame(now) {
         ? types[editing.t] +
           "   •   " +
           (editing.t === 2
-            ? "Drag uphill  •  " +
+            ? (editing.obj.material.uniforms.hover.value
+                ? "Drag on base"
+                : "Aim at the flat grid") +
+              "  •  " +
               label("Flip") +
               " flip  •  " +
               label("Rotate") +
@@ -1096,7 +1060,9 @@ function frame(now) {
     .join("   ·   ");
   draw({
     dt,
-    ground,
+    ground: motion.ground,
+    crouch: motion.crouch,
+    sliding: motion.sliding,
     speed: velocity.length(),
     sideways: velocity.x / 8,
     forward: -velocity.z,

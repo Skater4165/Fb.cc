@@ -118,8 +118,8 @@ export default function pilot({
     const n = b.t ? 2 : 3;
     const u = ((index % n) + 0.5) / n,
       v = (Math.floor(index / n) + 0.5) / n;
-    // Cone editing uses the flat footprint, unlike its solid hit surface.
-    return coord(grid && b.t === 3 ? { ...b, t: 1 } : b, u, v);
+    // Trace sloped pieces on the same flat grid the player sees.
+    return coord(grid && b.t >= 2 ? { ...b, t: 1 } : b, u, v);
   }
   function build(b) {
     if (!get(b) && inReach(b)) {

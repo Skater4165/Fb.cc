@@ -8,6 +8,7 @@ Single-player desktop freebuilding sandbox. Requires Node 20+, a WebGL 2 browser
 | Default | Action |
 | --- | --- |
 | WASD, Shift, Space | Move, sprint, jump |
+| Hold Z | Crouch. Hold while sprinting to slide through a low opening. |
 | Q / C / E / V | Wall / floor / ramp / cone |
 | Hold left mouse | Place continuously, including while switching pieces |
 | R / X | Rotate the ramp preview or current ramp edit / delete targeted build |
@@ -19,9 +20,19 @@ Single-player desktop freebuilding sandbox. Requires Node 20+, a WebGL 2 browser
 
 Walls use a 3×3 cut grid. Drag down the middle two lower tiles for a doorway. Select three or six tiles in a staircase pattern against a corner for a diagonal cut. Floors use a 2×2 cut grid. Cone edits raise selected corners. Gold outlines mark the tile under your crosshair and X marks show your selection. Right click restores the original shape and direction. To climb, face forward, equip a ramp, hold build and walk forward. Aim level for distant walls and floors, down for nearby pieces, or up for overhead pieces. Building is unrestricted by resources or structural support. The arena is temporary and resets on reload.
 
-## Directional ramp edits
+## Movement and phasing
 
-Aim at a ramp and press F. The gold arrow points uphill. Drag along the center from the low end toward the high end for a full-width ramp. Drag the other way to flip it. Trace two adjacent quadrants for a half-width flight, three for an L turn or four for a switchback. Backtrack to shorten the route. During an edit, B reverses the arrow and R rotates it. Confirm the edit to apply the new path.
+You can jump just after leaving a ledge or press jump just before landing. To catch a fall, look steeply down and place a floor. Place floors, cones and ramps ahead during a climb to line them up with the top of the slope.
+
+If a placement, edit or reset would trap you inside a piece, that piece turns translucent amber. Walk or jump clear and it becomes solid again. Other pieces keep blocking movement. To practice sliding, edit out the bottom center wall tile, sprint toward it, then hold Z. You stay low until you have headroom.
+
+## Ramp and cone edits
+
+Aim at a ramp and press F. Look at the flat grid at the base of the ramp. The gold arrow points uphill and the translucent preview shows the finished shape. Drag along the center from the low end toward the high end for a full-width ramp. Drag the other way to flip it. Trace two adjacent quadrants for a half-width flight, three for an L turn or four for a switchback. Backtrack to shorten the route. During an edit, B reverses the arrow and R rotates it. Confirm the edit to apply the new path.
+
+For a cone, press F and paint the corners you want to lift. One raised corner makes a point, two adjacent corners form a ramp, and opposite corners make two wings with a valley between them. Three raised corners leave one low corner. Leave at least one corner down. Use G or scroll down to restore the pyramid.
+
+## Keybinds
 
 In Settings, click a binding and press the new key or mouse button. Mouse 4 and 5 are the side buttons. Left click places and paints. Right click always resets during editing. Binds are saved in this browser.
 
@@ -33,4 +44,4 @@ Only the authenticated browser gets the pilot module and unlocks the slider. Thi
 
 ## Tests
 
-With the server running, run `npm test`. Set CHROMIUM to the Chromium executable if it differs from /usr/bin/chromium. The tests cover ramp geometry and reach, doorway traversal, mouse bindings, continuous ramp climbing, guest denial, owner controls and pilot handoff.
+Run `node mechanics.test.js` to check movement, phasing and cone geometry. With the server running, run `npm test` for the full suite, including browser checks for each of the 15 cone shapes and the flat ramp grid. Set CHROMIUM to the Chromium executable if it differs from /usr/bin/chromium. The tests cover ramp geometry and reach, doorway traversal, mouse bindings, continuous ramp climbing, guest denial, owner controls and pilot handoff.

@@ -1,3 +1,4 @@
+import "./mechanics.test.js";
 import { chromium } from "playwright";
 import fs from "node:fs";
 import assert from "node:assert/strict";
@@ -7,6 +8,7 @@ import {
   reverseRamp,
   rotateRamp,
   targetPiece,
+  coneHeight,
 } from "./builds.js";
 function trace(points) {
   const stroke = {};
@@ -73,7 +75,7 @@ try {
       response,
       body:
         (await response.text()) +
-        "\nwindow.state={p,pieces,clearArena,simulate,get auto(){return !!bot},get grid(){return editing?.obj.material.uniforms.size.value},get stats(){return [builds,edits,rate]}}",
+        "\nwindow.state={p,pieces,clearArena,simulate,put,replace,get auto(){return !!bot},get grid(){return editing?.obj.material.uniforms.size.value},get stats(){return [builds,edits,rate]}}",
     });
   });
   let base = "http://localhost:" + (process.env.PORT || 3000);
@@ -112,6 +114,31 @@ try {
   await page.waitForFunction(() => state.p.z < -2.4);
   await page.keyboard.up("w");
   console.log("Wall drag edit and traversal passed");
+  // For every roof edit verify the triangles the browser renders, including
+  // their interiors, against the movement controller's surface function.
+  const meshes = await page.evaluate(() => {
+    state.clearArena();
+    const roof = state.put({ x: 0, y: 0, z: 0, t: 3, dir: 0 });
+    return Array.from({ length: 15 }, (_, mask) => {
+      roof.mask = mask;
+      state.replace(roof);
+      return [...roof.obj.geometry.attributes.position.array];
+    });
+  });
+  for (const [mask, verts] of meshes.entries()) {
+    assert.equal(verts.length, 72);
+    for (let i = 0; i < verts.length; i += 9) {
+      const center = (k) =>
+        (verts[i + k] + verts[i + k + 3] + verts[i + k + 6]) / 3;
+      const expected = coneHeight(
+        mask,
+        center(0) / 4 + 0.5,
+        center(2) / 4 + 0.5,
+      );
+      assert.ok(Math.abs(expected - center(1)) < 1e-5, "roof mask " + mask);
+    }
+  }
+  console.log("All 15 cone meshes match their collision surfaces");
   await page.evaluate(() => state.clearArena());
   await page.evaluate(
     () => (document.getElementById("release").checked = false),
@@ -125,6 +152,12 @@ try {
     await page.mouse.click(420, 330);
     await press("f");
     assert.equal(await page.evaluate(() => state.grid), 2, key + " grid");
+    if (key === "e") {
+      // Aim into a side lane on the horizontal ramp grid.
+      await page.evaluate(() =>
+        window.dispatchEvent(new MouseEvent("mousemove", { movementX: 130 })),
+      );
+    }
     await page.mouse.click(420, 330);
     assert.equal(await page.evaluate(() => state.stats[1]), 0);
     await press("f");
@@ -182,16 +215,27 @@ try {
   await press("g");
   assert.deepEqual(await rampState(), [2, 0, 0, 0]);
   await press("f");
+  const flat = await page.evaluate(() => {
+    const ramp = [...state.pieces.values()][0];
+    return ramp.obj.geometry.attributes.position.array.every(
+      (v, i) => i % 3 !== 1 || v === ramp.y,
+    );
+  });
+  assert.ok(flat, "edit on flat footprint");
+  // Start at the near edge of the flat base and sweep to the far edge.
+  await page.evaluate(() =>
+    window.dispatchEvent(new MouseEvent("mousemove", { movementY: 146 })),
+  );
   await page.mouse.down();
   await page.evaluate(() =>
-    window.dispatchEvent(new MouseEvent("mousemove", { movementY: -175 })),
+    window.dispatchEvent(new MouseEvent("mousemove", { movementY: -125 })),
   );
   await page.mouse.up();
   assert.deepEqual(await rampState(), [2, 0, 0, 0]);
   await press("f");
   await page.mouse.down();
   await page.evaluate(() =>
-    window.dispatchEvent(new MouseEvent("mousemove", { movementY: 175 })),
+    window.dispatchEvent(new MouseEvent("mousemove", { movementY: 125 })),
   );
   await page.mouse.up();
   assert.deepEqual(await rampState(), [2, 0, 2, 0]);
@@ -202,6 +246,20 @@ try {
   await locked();
   await page.evaluate(() => state.clearArena());
   await press("e");
+  await page.evaluate(() =>
+    window.dispatchEvent(new MouseEvent("mousemove", { movementY: 310 })),
+  );
+  await page.mouse.click(420, 330);
+  await page.waitForSelector("#phase", { state: "visible" });
+  await page.keyboard.down("s");
+  await page.waitForFunction(() => state.p.z > 2.3);
+  await page.keyboard.up("s");
+  assert.equal(
+    await page.evaluate(() => [...state.pieces.values()][0].phased),
+    false,
+  );
+  console.log("Overlapping ramp phase and exit passed");
+  await page.evaluate(() => state.clearArena());
   await page.mouse.down();
   await page.keyboard.down("w");
   await page.waitForFunction(() => state.p.y > 6);

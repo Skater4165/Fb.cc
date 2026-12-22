@@ -41,6 +41,82 @@ export function rotateRamp(b) {
   return { dir: (b.dir + 1) % 4, path, mask };
 }
 
+export const bit = (u, v, n) =>
+  1 <<
+  (clamp(Math.floor(u * n), 0, n - 1) + n * clamp(Math.floor(v * n), 0, n - 1));
+// Each corner belongs to one quadrant. The high corner and its opposite
+// define the fold for one- and three-corner edits. Two opposite high
+// corners make two wings meeting along the low diagonal.
+export function coneHeight(mask = 0, u, v) {
+  switch (mask) {
+    case 0:
+      return 3 * Math.min(u, v, 1 - u, 1 - v);
+    case 1:
+      return 3 * (1 - Math.max(u, v));
+    case 2:
+      return 3 * Math.min(u, 1 - v);
+    case 4:
+      return 3 * Math.min(1 - u, v);
+    case 8:
+      return 3 * Math.min(u, v);
+    case 3:
+      return 3 * (1 - v);
+    case 5:
+      return 3 * (1 - u);
+    case 10:
+      return 3 * u;
+    case 12:
+      return 3 * v;
+    case 6:
+      return 3 * Math.abs(u - v);
+    case 9:
+      return 3 * Math.abs(1 - u - v);
+    case 7:
+    case 11:
+    case 13:
+    case 14:
+      return 3 - coneHeight(15 ^ mask, u, v);
+    default:
+      throw new RangeError("A cone must have at least one low corner");
+  }
+}
+export function height(b, u, v, tile) {
+  if (b.t === 1) return 0;
+  if (b.t === 2) return rampHeight(b, u, v, tile);
+  return coneHeight(b.mask, u, v);
+}
+// Three- and six-tile corner selections produce a single slanted edge.
+// The same plane clips the triangles and the player's collision samples.
+export function cornerPlane(b) {
+  if (b.t !== 0) return;
+  return cornerCuts.get(b.mask);
+}
+const cornerCuts = new Map();
+for (const sx of [1, -1])
+  for (const sy of [1, -1])
+    for (const length of [2, 3]) {
+      let bits = 0;
+      for (let y = 0; y < length; y++)
+        for (let x = 0; x < length - y; x++) {
+          bits |= 1 << ((sx === 1 ? x : 2 - x) + 3 * (sy === 1 ? y : 2 - y));
+        }
+      cornerCuts.set(
+        bits,
+        (u, v) => (sx === 1 ? u : 1 - u) + (sy === 1 ? v : 1 - v) - length / 3,
+      );
+    }
+export function hole(b, u, v) {
+  const plane = cornerPlane(b);
+  if (plane) return plane(u, v) < 0;
+  return b.t < 3 && b.mask & bit(u, v, b.t ? 2 : 3);
+}
+export function uv(b, q) {
+  return [
+    (!b.t && b.axis ? q.z - b.z : q.x - b.x) / 4 + 0.5,
+    b.t ? (q.z - b.z) / 4 + 0.5 : (q.y - b.y) / 3,
+  ];
+}
+
 // Start on a center rail to choose a full-width flight. Dragging through
 // quadrants traces a narrow stair. Backtracking shortens the stroke.
 export function rampStroke(stroke, u, v, dir) {
@@ -63,6 +139,10 @@ export function rampStroke(stroke, u, v, dir) {
       Math.abs(du) > Math.abs(dv) ? (du > 0 ? 1 : 3) : dv > 0 ? 2 : 0;
     return { dir: heading, mask: 0, path: undefined };
   }
+  // A click on the center strip should keep a full flight. Avoid flashing
+  // a half stair while the first few pixels of a drag decide its direction.
+  if (!stroke.mode && Math.abs((dir % 2 ? y : x) - 0.5) < 0.16)
+    return { dir, mask: 0, path: undefined };
   const last = tiles.at(-1);
   if (tile !== last && (tile ^ last) !== 3) {
     if (tiles.includes(tile)) tiles.length = tiles.indexOf(tile) + 1;
@@ -79,7 +159,25 @@ export function rampStroke(stroke, u, v, dir) {
   };
 }
 
-export function targetPiece(p, yaw, pitch, tool, rotation) {
+// Exit direction for a straight stair, turned stair or sloped roof.
+const roofDirection = { 3: 0, 10: 1, 12: 2, 5: 3 };
+function uphill(support) {
+  if (support?.t === 3) return roofDirection[support.mask];
+  if (support?.t !== 2) return;
+  return support.path
+    ? direction(support.path.at(-2), support.path.at(-1))
+    : support.dir;
+}
+
+export function targetPiece(
+  p,
+  yaw,
+  pitch,
+  tool,
+  rotation,
+  support,
+  falling = false,
+) {
   const dx = -Math.sin(yaw),
     dz = -Math.cos(yaw),
     dir = (facing(yaw) + rotation) % 4;
@@ -127,12 +225,19 @@ export function targetPiece(p, yaw, pitch, tool, rotation) {
       x = snap(p.x + dx * 4.9);
       z = snap(p.z + dz * 4.9);
     }
-    if (tool === 2 && rotation === 0) {
-      const ahead = (x - p.x) * DX[dir] + (z - p.z) * DZ[dir];
-      // At the midpoint of a floor, the edge of the next ramp is exactly
-      // half a level ahead. Keep it on the floor until we begin ascending.
-      if (ahead > 2.01 && p.y - tier > 0.2) y = tier + 3;
-      if (ahead < 1.99 && p.y - tier < -0.2) y = tier - 3;
+    // When chaining floors and ramps, use the actual exit of the flight.
+    // Rounding the player's height would switch levels halfway up a ramp
+    // and produce stray floors across the route, especially during jumps.
+    const up = uphill(support);
+    if (falling && tool === 1 && pitch < -0.72) {
+      // Catch the fall beneath the feet instead of phasing through a floor
+      // placed at the level the player just dropped past.
+      y = Math.floor(p.y / 3) * 3;
+    } else if (up !== undefined) {
+      const exit = (x - support.x) * DX[up] + (z - support.z) * DZ[up];
+      if (exit >= 4) y = support.y + (pitch > 0.39 && tool !== 2 ? 0 : 3);
+      else if (exit <= -4 || (x === support.x && z === support.z))
+        y = support.y;
     }
   }
   if (pitch > 0.39 && tool !== 2) y += 3;
