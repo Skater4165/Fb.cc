@@ -505,6 +505,7 @@ export function draw({
   editing,
   crouch,
   sliding,
+  twist,
 }) {
   sun.target.position.copy(hero.position);
   sun.position.copy(hero.position).add(new T.Vector3(40, 65, -30));
@@ -534,12 +535,12 @@ export function draw({
   body.rotation.y = -0.16 * swing + 0.32 * slide;
   torso.rotation.set(
     -0.17 * run - 0.08 * air - 0.6 * compression - 0.56 * crouch + 0.76 * slide,
-    0.29 * swing - 0.34 * reach,
+    0.29 * swing - 0.34 * reach + 0.55 * twist,
     -0.12 * sideways,
   );
   head.rotation.set(
     0.48 * pitch + 0.12 * run + 0.38 * crouch - 0.65 * slide,
-    -0.16 * swing,
+    -0.16 * swing + 0.45 * twist,
     0.05 * sideways,
   );
   scarf.rotation.set(

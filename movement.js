@@ -1,4 +1,4 @@
-import { clamp, cornerPlane, height, hole, uv } from "./builds.js";
+import { clamp, cornerPlane, height, hole, liftLimit, uv } from "./builds.js";
 
 const radius = 0.22;
 const stepUp = 0.23;
@@ -110,18 +110,21 @@ export function createMotion(p, pieces, standingHeight) {
     }
   }
   function step(dt, wish, automatic = false, duck = false) {
-    const grounded = vy === 0 && Math.abs(p.y - ground) < skin;
+    const phased = [];
     const walls = [],
       surfaces = [];
     for (const b of pieces.values()) {
       if (b.phased) {
-        if (overlaps(b, p, body)) continue;
+        if (overlaps(b, p, body)) {
+          if (b.t) phased.push(b);
+          continue;
+        }
         b.phased = false;
       }
       if (
         Math.abs(b.x - p.x) > 2.6 ||
         Math.abs(b.z - p.z) > 2.6 ||
-        b.y - p.y > standingHeight + 0.45 ||
+        b.y - p.y > standingHeight + liftLimit(standingHeight) + 0.25 ||
         p.y - b.y > 4.5
       )
         continue;
@@ -137,10 +140,35 @@ export function createMotion(p, pieces, standingHeight) {
           const h = surface(b, p) - p.y;
           return h >= body - skin && h < standingHeight - skin;
         }));
-    if (duck && !crouched && grounded && Math.hypot(vx, vz) > 7)
-      slideTime = 0.72;
+    const wasLow = crouched;
     crouched = duck || blocked;
     body = crouched ? 0.94 : standingHeight;
+    // Lift only onto a real, intact surface under the player's center.
+    // Check the swept head space, including overhanging wall edits.
+    let landing,
+      top = p.y;
+    for (const b of phased) {
+      const h = surface(b, p);
+      if (h > top && h - p.y <= liftLimit(body)) {
+        landing = b;
+        top = h;
+      }
+    }
+    if (
+      landing &&
+      !walls.some((b) => wallContact(b, p, body + top - p.y)) &&
+      !surfaces.some((b) => {
+        const h = surface(b, p);
+        return h > p.y + skin && h < top + body - skin;
+      })
+    ) {
+      landing.phased = false;
+      surfaces.push(landing);
+      p.y = ground = top;
+      vy = 0;
+    }
+    const grounded = vy === 0 && Math.abs(p.y - ground) < skin;
+    if (duck && !wasLow && grounded && Math.hypot(vx, vz) > 7) slideTime = 0.72;
     posture += (Number(crouched) - posture) * (1 - Math.exp(-dt * 23));
     if (!duck || !grounded || buffer > 0) slideTime = 0;
     else slideTime = Math.max(0, slideTime - dt);
@@ -231,6 +259,9 @@ export function createMotion(p, pieces, standingHeight) {
     },
     get ground() {
       return ground;
+    },
+    get bodyHeight() {
+      return body;
     },
     get falling() {
       return vy < 0;

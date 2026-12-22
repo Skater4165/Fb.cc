@@ -75,7 +75,7 @@ try {
       response,
       body:
         (await response.text()) +
-        "\nwindow.state={p,pieces,clearArena,simulate,put,replace,get auto(){return !!bot},get grid(){return editing?.obj.material.uniforms.size.value},get stats(){return [builds,edits,rate]}}",
+        "\nwindow.state={p,pieces,clearArena,simulate,put,replace,get view(){return [yaw,pitch]},get selection(){return editing ? mask : 0},get auto(){return !!bot},get grid(){return editing?.obj.material.uniforms.size.value},get stats(){return [builds,edits,rate]}}",
     });
   });
   let base = "http://localhost:" + (process.env.PORT || 3000);
@@ -295,9 +295,27 @@ try {
       descent = 0,
       gridFrames = 0;
     const wallEdits = new Set();
+    let longestStill = 0,
+      still = 0,
+      maxTurn = 0,
+      sweptTiles = 0;
     for (let i = 0; i < 3750; i++) {
+      const { x, y, z } = state.p;
+      const [yaw, pitch] = state.view;
+      const selection = state.selection;
       state.simulate(0.008);
-      if (state.grid) gridFrames++;
+      const [nextYaw, nextPitch] = state.view;
+      const speed = Math.hypot(nextYaw - yaw, nextPitch - pitch) / 0.008;
+      maxTurn = Math.max(maxTurn, speed);
+      still =
+        Math.hypot(x - state.p.x, y - state.p.y, z - state.p.z) < 0.002
+          ? still + 0.008
+          : 0;
+      longestStill = Math.max(longestStill, still);
+      if (state.grid) {
+        gridFrames++;
+        if (selection && state.selection & ~selection) sweptTiles++;
+      }
       peak = Math.max(peak, state.p.y);
       descent = Math.max(descent, peak - state.p.y);
     }
@@ -311,6 +329,9 @@ try {
       descent,
       gridFrames,
       variations: wallEdits.size,
+      maxTurn,
+      longestStill,
+      sweptTiles,
     };
   });
   assert.ok(
@@ -319,6 +340,10 @@ try {
   );
   assert.ok(
     run.descent >= 2.9 && run.gridFrames > 0 && run.variations > 1,
+    JSON.stringify(run),
+  );
+  assert.ok(
+    run.maxTurn <= 12.001 && run.longestStill < 1.2 && run.sweptTiles >= 5,
     JSON.stringify(run),
   );
   await press("w");

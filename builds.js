@@ -169,6 +169,10 @@ function uphill(support) {
     : support.dir;
 }
 
+// The bottom of the torso is the contact limit for a phased surface.
+// Use the same threshold for aiming a catch floor and resolving the body.
+export const liftLimit = (body) => body * 0.52;
+
 export function targetPiece(
   p,
   yaw,
@@ -177,69 +181,103 @@ export function targetPiece(
   rotation,
   support,
   falling = false,
+  { shoulder = 0.57, eye = 1.5, body = 1.68 * 0.84, get } = {},
 ) {
   const dx = -Math.sin(yaw),
-    dz = -Math.cos(yaw),
-    dir = (facing(yaw) + rotation) % 4;
-  let x = snap(p.x),
-    z = snap(p.z),
-    axis = 0;
+    dz = -Math.cos(yaw);
+  const dir = (facing(yaw) + rotation) % 4;
+  const cx = snap(p.x),
+    cz = snap(p.z);
+  // Project the crosshair from the shoulder, keeping the first wall
+  // boundary in the player's own cell even when leaning around a corner.
+  const ox = clamp(p.x - dz * shoulder, cx - 1.999, cx + 1.999);
+  const oz = clamp(p.z + dx * shoulder, cz - 1.999, cz + 1.999);
   const tier = Math.round(p.y / 3) * 3;
-  let y = tier;
-  // Looking level extends reach. Steep angles keep the target close to
-  // the player so that looking down catches falls and looking up boxes in.
+  const up = uphill(support);
+  const steep = pitch < -0.72;
+  const high = pitch > 0.39;
+  const tangent = Math.tan(pitch);
   const level = clamp((0.21 - Math.abs(pitch)) / 0.16, 0, 1);
-  if (tool === 0) {
-    // Traverse the grid in aim order so diagonal flicks pick the correct edge.
-    let tx = dx ? (x + Math.sign(dx) * 2 - p.x) / dx : Infinity;
-    let tz = dz ? (z + Math.sign(dz) * 2 - p.z) / dz : Infinity;
-    const first = Math.min(tx, tz);
-    const limit = Math.min(reach, first + level * 4.15);
-    if (tx < tz && Math.min(tx + 4 / Math.abs(dx), tz) <= limit) {
-      x += 4 * Math.sign(dx);
-      tx += 4 / Math.abs(dx);
-    } else if (tz <= tx && Math.min(tz + 4 / Math.abs(dz), tx) <= limit) {
-      z += 4 * Math.sign(dz);
-      tz += 4 / Math.abs(dz);
-    }
-    axis = +(tx < tz);
-    if (axis) x += 2 * Math.sign(dx);
-    else z += 2 * Math.sign(dz);
-    if (pitch < -0.86) y -= 3;
-  } else {
-    let distance = clamp(
-      4.1 - 4.6 * Math.max(0, -pitch - 0.22) + 2.45 * level,
-      0,
-      6.55,
-    );
-    if (pitch > 0.35) distance = clamp(4.6 - 4 * (pitch - 0.35), 0, 4.6);
-    if (tool === 2) {
-      // Successive ramps need to meet at their edges regardless of when
-      // the player crosses the midpoint on the previous slope.
-      distance = pitch < -0.65 ? 0 : 3.6;
-    }
-    x = snap(p.x + dx * distance);
-    z = snap(p.z + dz * distance);
-    // Measure reach at the snapped center, including off-axis placements.
-    if (Math.hypot(x - p.x, z - p.z) > reach) {
-      x = snap(p.x + dx * 4.9);
-      z = snap(p.z + dz * 4.9);
-    }
-    // When chaining floors and ramps, use the actual exit of the flight.
-    // Rounding the player's height would switch levels halfway up a ramp
-    // and produce stray floors across the route, especially during jumps.
-    const up = uphill(support);
-    if (falling && tool === 1 && pitch < -0.72) {
-      // Catch the fall beneath the feet instead of phasing through a floor
-      // placed at the level the player just dropped past.
-      y = Math.floor(p.y / 3) * 3;
-    } else if (up !== undefined) {
-      const exit = (x - support.x) * DX[up] + (z - support.z) * DZ[up];
-      if (exit >= 4) y = support.y + (pitch > 0.39 && tool !== 2 ? 0 : 3);
-      else if (exit <= -4 || (x === support.x && z === support.z))
-        y = support.y;
-    }
+  const floorY =
+    falling && steep && tool === 1
+      ? Math.floor((p.y + liftLimit(body)) / 3) * 3
+      : tier;
+  let y = Math.max(0, floorY + (high && tool !== 2 ? 3 : 0));
+  // Aim through the floor or ceiling plane. Limit shallow angles to
+  // two cells. A steep downward flick catches the tile under the feet.
+  const plane = (y - p.y - eye) / tangent;
+  let distance = Math.min(4.85 + 1.7 * level, plane > 0 ? plane : Infinity);
+  if (tool === 2) {
+    distance = 3.6 * clamp((pitch + 0.75) / 0.27, 0, 1);
   }
-  if (pitch > 0.39 && tool !== 2) y += 3;
-  return { t: tool, x, y: Math.max(0, y), z, axis, dir };
+  const local = steep && (falling || pitch < -0.9) && tool !== 0;
+  let x = cx,
+    z = cz;
+  const stepX = Math.sign(dx) * 4,
+    stepZ = Math.sign(dz) * 4;
+  let tx = dx ? (cx + stepX / 2 - ox) / dx : Infinity;
+  let tz = dz ? (cz + stepZ / 2 - oz) / dz : Infinity;
+  const first = Math.min(tx, tz);
+  // Walk boundaries in ray order. A solid wall stops a placement ray,
+  // but an open tile in that same wall allows the build on the other side.
+  for (let i = 0; i < 5 && !local; i++) {
+    const crossX = tx < tz;
+    const d = Math.min(tx, tz);
+    if (tool !== 0 && d > distance) break;
+    const wx = x + (crossX ? stepX / 2 : 0),
+      wz = z + (crossX ? 0 : stepZ / 2);
+    const hitY = p.y + eye + d * tangent;
+    const wall = {
+      t: 0,
+      x: wx,
+      y: Math.max(0, Math.floor(hitY / 3) * 3),
+      z: wz,
+      axis: +crossX,
+      dir,
+    };
+    const item = get?.(wall);
+    const solid =
+      item &&
+      !item.phased &&
+      hitY >= 0 &&
+      !hole(item, ...uv(item, { x: ox + dx * d, y: hitY, z: oz + dz * d }));
+    if (tool === 0) {
+      const next = crossX
+        ? Math.min(tx + 4 / Math.abs(dx), tz)
+        : Math.min(tz + 4 / Math.abs(dz), tx);
+      if (solid || i >= 1 || next > Math.min(reach, first + level * 4.15)) {
+        // A steep look still targets the boundary at the player's feet.
+        wall.y = Math.max(0, tier + (high ? 3 : pitch < -0.86 ? -3 : 0));
+        return wall;
+      }
+    }
+    if (solid) break;
+    const nx = x + (crossX ? stepX : 0),
+      nz = z + (crossX ? 0 : stepZ);
+    if (Math.hypot(nx - p.x, nz - p.z) > reach) break;
+    // When extending a raised floor, fill the missing span before placing
+    // a second tile at long range. Holding build then continues outward.
+    if (
+      get &&
+      tool === 1 &&
+      !high &&
+      support?.t === 1 &&
+      support.y === y &&
+      (Math.abs(nx - cx) >= 8 || Math.abs(nz - cz) >= 8) &&
+      !get({ t: 1, x, y, z }) &&
+      !get({ t: 2, x, y, z })
+    )
+      break;
+    x = nx;
+    z = nz;
+    if (crossX) tx += 4 / Math.abs(dx);
+    else tz += 4 / Math.abs(dz);
+  }
+  if (up !== undefined && !(steep && falling && tool === 1)) {
+    const exit = (x - support.x) * DX[up] + (z - support.z) * DZ[up];
+    if (exit >= 4) y = support.y + 3;
+    else if (exit <= -4 || (x === support.x && z === support.z))
+      y = support.y + (high && tool !== 2 ? 3 : 0);
+  }
+  return { t: tool, x, y, z, axis: 0, dir };
 }

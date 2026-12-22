@@ -22,9 +22,9 @@ Walls use a 3×3 cut grid. Drag down the middle two lower tiles for a doorway. S
 
 ## Movement and phasing
 
-You can jump just after leaving a ledge or press jump just before landing. To catch a fall, look steeply down and place a floor. Place floors, cones and ramps ahead during a climb to line them up with the top of the slope.
+You can jump just after leaving a ledge or press jump just before landing. Aim through an opening to place a build on the far side. Solid walls stop placements. While bridging from a floor, hold build to fill the gap before extending to the more distant square. Aim steeply down to catch a fall with a floor, or up to place a ceiling. Place floors, cones and ramps ahead during a climb to line them up with the top of the slope.
 
-If a placement, edit or reset would trap you inside a piece, that piece turns translucent amber. Walk or jump clear and it becomes solid again. Other pieces keep blocking movement. To practice sliding, edit out the bottom center wall tile, sprint toward it, then hold Z. You stay low until you have headroom.
+If a placement, edit or reset would trap you inside a piece, that piece turns translucent amber. If your feet are at most 52% of your current body height below the surface and there is headroom, you snap onto it. This works on floors, ramps and cones, including edits, and scales down while crouching. Otherwise walk or jump clear and the piece becomes solid again. Other pieces keep blocking movement. To practice sliding, edit out the bottom center wall tile, sprint toward it, then hold Z. You stay low until you have headroom.
 
 ## Ramp and cone edits
 
@@ -38,7 +38,7 @@ In Settings, click a binding and press the new key or mouse button. Mouse 4 and 
 
 ## Owner
 
-The server generates a private file named `.owner-key` at first launch. Copy its contents into Settings → Owner key. Keep the file private. Use HTTPS if hosting remotely. Reload to lock the controls. Auto-freebuild starts where you stand. The pilot aims the crosshair at each edit tile, opens and resets windows, links overhead edits, and turns onto protected ramps. After gaining height it can place a catch floor, edit down one or two levels, close the opening overhead and climb again. It can edit existing builds. Move, build, or stop it in Settings to take over. Time scale affects movement, animations, the pilot and the session clock.
+The server generates a private file named `.owner-key` at first launch. Copy its contents into Settings → Owner key. Keep the file private. Use HTTPS if hosting remotely. Reload to lock the controls. Auto-freebuild starts where you stand. The pilot scouts two cells ahead, links overhead edits with wall cuts, opens and resets windows, and turns onto protected ramps. It finds a short path through each selection and traces it with one continuous crosshair drag. The edit only commits if the painted tiles match the intended shape. After gaining height it can place a catch floor, edit down one or two levels, close the opening overhead and climb again. It can edit existing builds. Move, build, or stop it in Settings to take over. Time scale affects movement, animations, the pilot and the session clock.
 
 Only the authenticated browser gets the pilot module and unlocks the slider. This is a local simulation. Users with developer tools can modify their own physics. There is no shared competitive server or anti-cheat.
 

@@ -1,5 +1,69 @@
-// The pilot picks one grid crossing at a time. World position and gravity
-// belong to the player's movement controller, even during drops and jumps.
+// Find a short connected stroke inside the requested mask. A corner cut
+// can require crossing a selected tile twice. Repainting with the same
+// held brush is safe, so allow a short detour instead of cutting across a gap.
+export function strokeRoute(tiles, n, entryCost) {
+  const target = tiles.reduce((m, i) => m | (1 << i), 0);
+  const neighbors = new Map(
+    tiles.map((i) => [
+      i,
+      tiles.filter(
+        (j) =>
+          Math.abs((i % n) - (j % n)) +
+            Math.abs(Math.floor(i / n) - Math.floor(j / n)) ===
+          1,
+      ),
+    ]),
+  );
+  let best,
+    score = Infinity;
+  function visit(path, seen, cost) {
+    if (cost >= score) return;
+    if (seen === target) {
+      best = path;
+      score = cost;
+      return;
+    }
+    if (path.length >= tiles.length + 2) return;
+    const last = path.at(-1);
+    for (const tile of neighbors.get(last)) {
+      const bend = path.length > 1 && tile - last !== last - path.at(-2);
+      const repeat = !!(seen & (1 << tile));
+      visit(
+        [...path, tile],
+        seen | (1 << tile),
+        cost + 1 + (bend ? 0.22 : 0) + (repeat ? 0.6 : 0),
+      );
+    }
+  }
+  for (const i of tiles) visit([i], 1 << i, entryCost(i));
+  return best;
+}
+
+// A single quadratic curve around each bend, with shared tangents at
+// midpoints. Straight runs do not stop on the intermediate tile centers.
+export function strokeCurve(path, n) {
+  const points = path.map((i) => {
+    const inset = n === 3 ? 0.74 : 1.12;
+    return [i % n, Math.floor(i / n)].map(
+      (v) => 0.5 + ((v - (n - 1) / 2) * inset) / n,
+    );
+  });
+  const at = (i) => points[Math.max(0, Math.min(points.length - 1, i))];
+  return (t) => {
+    const progress = Math.min(1, t) * points.length;
+    const i = Math.min(points.length - 1, Math.floor(progress));
+    const f = progress - i;
+    const a = at(i - 1),
+      b = at(i),
+      c = at(i + 1);
+    return b.map(
+      (v, k) => v + 0.5 * ((a[k] - v) * (1 - f) ** 2 + (c[k] - v) * f * f),
+    );
+  };
+}
+
+// Scout the next flight before committing. Physics still owns every step,
+// including the jump onto a new flight and the landing after an edit down.
 export default function pilot({
   p,
   yaw,
@@ -36,6 +100,11 @@ export default function pilot({
     action,
     rest = 0;
   let targetHeight = pick([4, 5, 6]);
+  let flight = pick([2, 3, 4]),
+    previousMove,
+    preferredExit;
+  let turnSpeed = 0,
+    tiltSpeed = 0;
   const at = (x, y, z, t, dir = heading) => ({
     x,
     y,
@@ -61,7 +130,7 @@ export default function pilot({
       y -= 3
     ) {
       const b = get(at(x, y, z, 2));
-      if (!b) continue;
+      if (!b || b.phased) continue;
       const [u, v] = uv(b, p);
       if (!hole(b, u, v) && Math.abs(y + height(b, u, v) - p.y) < 0.32)
         return b;
@@ -74,11 +143,26 @@ export default function pilot({
       const floor = neighbor(tile, d),
         gate = get(edge(tile, d));
       const slope = get({ ...floor, t: 2 });
-      let score = random(0, 1);
+      let score = random(0, 0.4);
+      // Inspect two more cells above the proposed exit, including a
+      // ceiling that would block a landing or a jump on the next ramp.
+      let route = floor;
+      for (let step = 0; step < 2; step++) {
+        route = neighbor({ ...route, y: route.y + 3 }, d);
+        const incline = get({ ...route, t: 2 });
+        if (incline && (incline.t !== 2 || incline.dir !== d || incline.path))
+          score -= 2 / (step + 1);
+        if (get({ ...route, y: route.y + 3 })) score -= 0.8 / (step + 1);
+      }
+      if (d === preferredExit) score += 0.65;
       if (d === heading) score += turn ? -1.5 : 0.75;
       if (d === (heading + 2) % 4) score -= 2;
       if (gate && (gate.mask & 18) !== 18) score -= 0.55;
-      if (slope && (slope.dir !== d || slope.t === 3 || slope.path)) score -= 5;
+      if (
+        slope &&
+        (slope.dir !== d || slope.t === 3 || slope.path || slope.mask)
+      )
+        score -= 7;
       if (get({ ...floor, y: tile.y + 3 })) score -= 1;
       if (
         recent.some(
@@ -98,96 +182,134 @@ export default function pilot({
   // Invert the shoulder offset so the center of the camera, not the
   // character's feet, tracks a world-space point. Limit angular speed on
   // big flicks and taper it near a target.
-  function look(point, dt, precision = false) {
+  function angles(point) {
     const x = point.x - p.x,
       z = point.z - p.z;
     const range = Math.hypot(x, z);
     const goal =
       Math.atan2(-x, -z) +
-      Math.asin(Math.min(0.98, shoulder / Math.max(range, 0.01)));
+      Math.asin(Math.min(0.995, shoulder / Math.max(range, 0.01)));
     const forward = Math.sqrt(
-      Math.max(0.02, range * range - shoulder * shoulder),
+      Math.max(0.005, range * range - shoulder * shoulder),
     );
-    const tilt = limit(Math.atan2(point.y - p.y - eye, forward), 1.43);
-    const blend = 1 - Math.exp(-dt * (precision ? 32 : 19));
-    yaw += limit(wrap(goal - yaw) * blend, dt * 12);
-    pitch += limit((tilt - pitch) * blend, dt * 10);
-    return Math.abs(wrap(goal - yaw)) + Math.abs(tilt - pitch);
+    return [
+      wrap(goal - yaw),
+      limit(Math.atan2(point.y - p.y - eye, forward), 1.43) - pitch,
+    ];
   }
-  function tilePoint(b, index, grid) {
+  function look(point, dt, precision = false) {
+    const [dx, dy] = angles(point);
+    // Critically damped aim carries angular velocity through changes of
+    // target. Bound the speed of long flicks as well as their final settle.
+    const w = precision ? 49 : 31;
+    const decay = Math.exp(-w * dt);
+    const ax = w * dx - turnSpeed,
+      ay = w * dy - tiltSpeed;
+    const x = dx - (dx + ax * dt) * decay,
+      y = dy - (dy + ay * dt) * decay;
+    const k = Math.min(
+      1,
+      ((precision ? 12 : 10.5) * dt) / Math.max(1e-8, Math.hypot(x, y)),
+    );
+    turnSpeed = k < 1 ? (x * k) / dt : (turnSpeed + ax * w * dt) * decay;
+    tiltSpeed = k < 1 ? (y * k) / dt : (tiltSpeed + ay * w * dt) * decay;
+    yaw += x * k;
+    pitch = limit(pitch + y * k, 1.43);
+    return Math.hypot(dx - x * k, dy - y * k);
+  }
+  function tilePoint(b, index) {
     const n = b.t ? 2 : 3;
-    const u = ((index % n) + 0.5) / n,
-      v = (Math.floor(index / n) + 0.5) / n;
-    // Trace sloped pieces on the same flat grid the player sees.
-    return coord(grid && b.t >= 2 ? { ...b, t: 1 } : b, u, v);
+    return coord(b, ((index % n) + 0.5) / n, (Math.floor(index / n) + 0.5) / n);
   }
   function build(b) {
     if (!get(b) && inReach(b)) {
       next.preview = { ...b };
-      rest = random(0.062, 0.111);
+      rest = random(0.045, 0.068);
     }
   }
 
-  // A stroke has to acquire the visible piece, hover each tile and then
-  // release. A missed target cancels cleanly without altering the piece.
   function edit(piece, tiles, after = () => {}) {
-    if (!piece || !inReach(piece)) {
-      after(false);
-      return;
-    }
+    if (!piece || !inReach(piece)) return after(false);
+    const n = piece.t ? 2 : 3;
+    const cost = (i) => Math.hypot(...angles(tilePoint(piece, i)));
     const candidates = [];
-    for (let i = 0; i < (piece.t ? 4 : 9); i++) {
+    for (let i = 0; i < n * n; i++) {
       if (piece.t === 3 || !(piece.mask & (1 << i))) candidates.push(i);
     }
-    const start = candidates.indexOf(tiles?.[0]);
-    if (start > 0) candidates.unshift(candidates.splice(start, 1)[0]);
+    candidates.sort((a, b) => cost(a) - cost(b));
+    const path = tiles && strokeRoute(tiles, n, cost);
+    if (tiles && !path) return after(false);
+    if (path) {
+      const i = candidates.indexOf(path[0]);
+      if (i > 0) candidates.unshift(candidates.splice(i, 1)[0]);
+    }
+    const plane = piece.t === 3 ? { ...piece, t: 1 } : piece;
+    const curve = path && strokeCurve(path, n);
     action = {
       piece,
       candidates,
-      tiles,
       after,
-      stage: "aim",
       age: 0,
-      step: 0,
-      wait: 0,
+      stage: "aim",
+      elapsed: 0,
+      point: curve && ((t) => coord(plane, ...curve(t))),
+      target: tiles?.reduce((m, i) => m | (1 << i), 0),
+      duration: path && 0.042 + (path.length - 1) * random(0.039, 0.047),
     };
   }
   function endAction(success) {
     const done = action;
     if (!success) cursor.cancel();
     action = null;
-    rest = random(0.025, 0.07);
+    turnSpeed = tiltSpeed = 0;
+    rest = random(0.012, 0.032);
     done.after(success);
   }
   function followCursor(dt) {
     const a = action;
     a.age += dt;
-    if (a.age > 1.18 || !inReach(a.piece)) return endAction(false);
-    if (a.stage === "release") {
-      if ((a.wait -= dt) > 0) return;
-      if (a.tiles) cursor.confirm();
-      else cursor.reset();
-      endAction(true);
-      return;
-    }
-    const entering = a.stage === "aim";
-    const index = entering ? a.candidates[0] : a.tiles[a.step];
-    if (index === undefined) return endAction(false);
-    const error = look(tilePoint(a.piece, index, !entering), dt, true);
-    cursor.aimAt(yaw, pitch);
-    if (error > 0.065 && a.age < 0.42) return;
-    if (entering) {
+    if (a.age > 1.35 || !inReach(a.piece)) return endAction(false);
+    if (a.stage === "aim") {
+      if (!a.candidates.length) return endAction(false);
+      const error = look(tilePoint(a.piece, a.candidates[0]), dt, true);
+      cursor.aimAt(yaw, pitch);
+      if (error > 0.085) return;
       if (!cursor.acquire(a.piece)) {
-        if (error < 0.025 || a.age > 0.5) a.candidates.shift();
+        if (error < 0.025) a.candidates.shift();
         return;
       }
-      a.stage = a.tiles ? "draw" : "release";
-      a.wait = random(0.05, 0.08);
+      a.stage = a.point ? "align" : "reset";
       return;
     }
-    if ((a.wait -= dt) > 0 || !cursor.paintTile(index)) return;
-    a.wait = random(0.045, 0.077);
-    if (++a.step === a.tiles.length) a.stage = "release";
+    if (a.stage === "reset") {
+      if ((a.elapsed += dt) < 0.048) return;
+      cursor.reset();
+      return endAction(true);
+    }
+    if (a.stage === "align") {
+      const error = look(a.point(0), dt, true);
+      cursor.aimAt(yaw, pitch);
+      if (error > 0.018) return;
+      const mask = cursor.drag(true);
+      if (!mask || mask & ~a.target) return endAction(false);
+      a.stage = "sweep";
+      return;
+    }
+    // Track the continuous stroke as the player moves. Slow the stroke
+    // at steep viewing angles to respect the camera's angular speed.
+    const elapsed = Math.min(a.duration, a.elapsed + dt);
+    const [dx, dy] = angles(a.point(elapsed / a.duration));
+    const k = Math.min(1, (dt * 12) / Math.max(0.0001, Math.hypot(dx, dy)));
+    yaw += dx * k;
+    pitch += dy * k;
+    a.elapsed += (elapsed - a.elapsed) * k;
+    const mask = cursor.drag(false, yaw, pitch);
+    if (mask & ~a.target) return endAction(false);
+    if (a.elapsed < a.duration - 1e-6) return;
+    // Only release a stroke the actual reticle painted successfully.
+    if (mask !== a.target) return endAction(false);
+    cursor.confirm();
+    endAction(true);
   }
 
   function plan(x, z, avoid, afterDrop = false) {
@@ -205,7 +327,21 @@ export default function pilot({
       p.y >= landingRamp.y &&
       p.y < landingRamp.y + 1.8;
     const slope = jumpingIn ? get(landingRamp) : support(x, z);
-    const ascending = slope?.t === 2 && avoid === undefined;
+    let ascending = slope?.t === 2 && avoid === undefined;
+    if (ascending) {
+      const exit = neighbor(at(x, slope.y + 3, z, 1), slope.dir);
+      const obstacle = get({ ...exit, t: 2 });
+      if (
+        obstacle &&
+        (obstacle.t !== 2 ||
+          obstacle.dir !== slope.dir ||
+          obstacle.mask ||
+          obstacle.path)
+      ) {
+        avoid = slope.dir;
+        ascending = false;
+      }
+    }
     const base = Math.max(0, Math.floor((p.y + 0.3) / 3) * 3);
     const y = ascending ? slope.y + 3 : base;
     current = at(x, y, z, 1);
@@ -213,57 +349,66 @@ export default function pilot({
     if (recent.length > 8) recent.shift();
     const arrived = heading;
     const retake =
-      !ascending &&
-      (afterDrop || climb >= 2 || drops > 0 || Math.random() < 0.28);
+      !ascending && (afterDrop || climb >= 2 || avoid !== undefined);
     if (ascending) {
       heading = slope.dir;
       climb++;
       gains++;
     } else {
       heading = chooseExit(current, retake, avoid);
+      preferredExit = undefined;
+      flight = Math.min(pick([2, 3, 4]), Math.max(1, targetHeight - gains));
       climb = 0;
     }
     const floor = neighbor(current, heading);
     const existing = get({ ...floor, t: 2 });
     const overhead = get({ ...floor, y: y + 3 });
-    const landing =
-      ascending && (climb >= pick([3, 4, 5]) || gains >= targetHeight);
-    const ramp = existing
-      ? existing.t === 2
-      : !overhead && !landing && (retake || Math.random() < 0.89);
-    const cover =
+    const landing = ascending && (climb >= flight || gains >= targetHeight);
+    const ramp = existing ? existing.t === 2 : !overhead && !landing;
+    if (landing && !ramp) preferredExit = chooseExit(floor, true);
+    // Choose compatible actions as a unit. Give long double edits an open
+    // run-out and keep protection on the exposed side during a retake.
+    const turn = arrived !== heading;
+    const canCover =
       ascending &&
       p.y - slope.y < 0.45 &&
       !slope.path &&
       along() < -0.84 &&
       !get({ ...current, t: 2 }) &&
-      !get(current) &&
-      Math.random() < 0.52;
+      !get(current);
+    const choices = canCover
+      ? ["double", "triple", "gate", "rush"]
+      : ["gate", "peek", "rush"];
+    const move = turn
+      ? "turn"
+      : pick(choices.filter((m) => m !== previousMove));
+    previousMove = move;
+    const cover = move === "double" || move === "triple";
     const canDrop =
       !ascending &&
       y >= 6 &&
       gains >= targetHeight &&
       get(current) &&
+      !get(current).mask &&
+      !get({ ...current, y: y - 3 })?.mask &&
       !get({ ...current, y: y - 3, t: 2 }) &&
       !get({ ...current, t: 2 }) &&
       avoid === undefined;
     if (canDrop && !drops) drops = y >= 9 && Math.random() < 0.32 ? 2 : 1;
 
     const gate = edge(current, heading);
-    const turn = arrived !== heading;
+    const side = turn ? arrived : (heading + pick([1, 3])) % 4;
     next = {
       floor,
       gate,
       ramp: ramp ? { ...floor, t: 2 } : null,
-      side: (heading + pick([1, 3])) % 4,
+      side,
       cover,
-      cone: Math.random() < 0.78,
-      through: Math.random() < 0.78,
-      peek: Math.random() < 0.36,
-      jump: turn && Math.random() < 0.8,
-      sideWall: turn || Math.random() < 0.48,
-      backWall: turn ? arrived : null,
-      speed: random(5.35, 6.75),
+      through: ["gate", "peek", "triple"].includes(move),
+      peek: move === "peek",
+      jump: turn && !!ramp && !get({ ...current, y: y + 3 }),
+      sideWall: turn || move === "gate",
+      speed: move === "rush" ? 7.5 : random(5.8, 6.6),
       lane: random(0.22, 0.34),
       progress: along(),
       failures: 0,
@@ -291,7 +436,7 @@ export default function pilot({
     const ceiling = get(current),
       roof = { ...current, t: 3 };
     if (!ceiling) return build(current);
-    if (next.cone && !get(roof)) return build(roof);
+    if (!get(roof)) return build(roof);
     const [near, far] = lanes[heading];
     if (!ceiling.mask) {
       const tiles =
@@ -367,25 +512,20 @@ export default function pilot({
 
   function prepare(progress) {
     const { floor, ramp, gate } = next;
-    if (next.cover) return overheadEdits();
     if (!get(floor)) return build(floor);
+    if (next.cover) return overheadEdits();
     if (get(floor).mask)
       return edit(get(floor), null, (ok) => {
         if (!ok) next.failures++;
       });
     if (ramp && !get(ramp)) return build(ramp);
     // Shield the exposed side before turning onto the return ramp.
-    if (next.backWall !== null) {
-      const wall = edge(current, next.backWall);
-      next.backWall = null;
-      if (!get(wall)) return build(wall);
-    }
     if (next.sideWall) {
       next.sideWall = false;
       const wall = edge(current, next.side);
       if (!get(wall)) return build(wall);
     }
-    if (progress < -0.82) return;
+    if (progress < -1.55) return;
     const wall = get(gate);
     if (wall && (wall.mask & 18) !== 18) return passGate(wall);
     if (next.through && !wall && progress < 0.84) return build(gate);
@@ -400,33 +540,45 @@ export default function pilot({
       z = snap(p.z);
     if (!current || x !== current.x || z !== current.z) plan(x, z);
     const progress = along();
-    if (next.preview && rest <= 0) {
-      place(next.preview);
-      next.preview = null;
-      rest = 0.016;
-    }
-    if (!action && rest <= 0) {
+    if (!action && !next.preview && rest <= 0) {
       if (next.drop) descend(ground);
       else if (!next.ready) prepare(progress);
     }
     if (action) followCursor(dt);
-    else {
-      const focus = next.preview;
-      const target =
-        rest > 0 && focus
-          ? { x: focus.x, y: focus.y + (focus.t === 0 ? 1.4 : 0.6), z: focus.z }
-          : {
-              x: p.x + 4 * DX[heading],
-              z: p.z + 4 * DZ[heading],
-              y: p.y + (next.ramp ? 2.1 : 0.7) + 0.18 * Math.sin(clock * 4),
-            };
-      look(target, dt);
+    else if (next.preview) {
+      const b = next.preview;
+      const offset = b.t === 0 && b.dir !== heading ? 1.32 : 0;
+      const target = {
+        x: b.x + DX[heading] * offset,
+        y: b.y + (b.t === 0 ? 1.22 : b.t === 2 ? 0.97 : 0),
+        z: b.z + DZ[heading] * offset,
+      };
+      const error = look(target, dt);
+      if (rest <= 0 && error < 0.28) {
+        place(b);
+        next.preview = null;
+        rest = 0.012;
+      }
+    } else if (rest <= 0 && next.drop !== "falling") {
+      const turn =
+        next.ready && preferredExit !== undefined && progress > 0.55
+          ? Math.min(1, (progress - 0.55) / 1.6)
+          : 0;
+      const d = preferredExit ?? heading;
+      look(
+        {
+          x: p.x + 4 * DX[heading] + turn * 3 * DX[d],
+          z: p.z + 4 * DZ[heading] + turn * 3 * DZ[d],
+          y: p.y + (next.ramp ? 2.1 : 0.7) + 0.11 * Math.sin(clock * 4),
+        },
+        dt,
+      );
     }
     const dx = DX[heading],
       dz = DZ[heading];
-    const lane = next.drop ? 0.32 : next.lane;
+    const lane = next.drop ? 0.32 : next.lane + 0.045 * Math.sin(clock * 3.3);
     const correction = limit((lane - across()) * 10, 5.5);
-    const hold = next.drop ? -0.65 : next.cover ? -0.93 : next.ready ? 4 : 0.25;
+    const hold = next.drop ? -0.65 : next.cover ? -0.93 : next.ready ? 4 : 0.52;
     const approachingEdit =
       next.cover || (!next.ready && !next.drop && progress > -0.8);
     const pace = approachingEdit
@@ -443,11 +595,11 @@ export default function pilot({
       progress < 1.3 &&
       p.y <= ground + 0.05;
     if (jump) next.jump = false;
-    if (progress > next.progress + 0.09 || action) {
+    if (progress > next.progress + 0.09 || (action && next.failures < 2)) {
       next.progress = progress;
       stalled = 0;
     } else stalled += dt;
     if (next.failures > 1 || stalled > 1.45) plan(x, z, heading);
-    return { yaw, pitch, x: vx, z: vz, jump, preview: next.preview };
+    return { yaw, pitch, x: vx, z: vz, jump, preview: next.preview, heading };
   };
 }

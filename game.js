@@ -70,6 +70,7 @@ let binds = { ...defaults, ...savedBinds },
   ghost,
   previewKey,
   pilotPreview,
+  pilotHeading,
   bot,
   owner,
   rate = 1;
@@ -547,7 +548,12 @@ function remove(b) {
   pieces.delete(id(b));
 }
 function candidate() {
-  return targetPiece(p, yaw, pitch, tool, rot, motion.support, motion.falling);
+  return targetPiece(p, yaw, pitch, tool, rot, motion.support, motion.falling, {
+    shoulder,
+    eye: eye - motion.crouch * 0.56,
+    body: motion.bodyHeight,
+    get: (b) => pieces.get(id(b)),
+  });
 }
 const shoulder = 0.57,
   eye = 1.5,
@@ -778,22 +784,23 @@ onwheel = (e) => {
     reset();
   }
 };
-onmousemove = (e) => {
-  if (!live() || bot) return;
-  let f = $("sense").value * 0.00024;
-  let steps = held
-    ? clamp(
-        Math.ceil((Math.hypot(e.movementX, e.movementY) * f) / 0.045),
-        1,
-        32,
-      )
+// Sample the same swept reticle for mouse input and the pilot, even on
+// frames where the view crosses several grid lines before the next render.
+function turnView(dx, dy, dragging) {
+  const steps = dragging
+    ? clamp(Math.ceil(Math.hypot(dx, dy) / 0.036), 1, 64)
     : 1;
   for (let i = 0; i < steps; i++) {
-    yaw -= (e.movementX * f) / steps;
-    pitch = clamp(pitch - (e.movementY * f) / steps, -1.46, 1.39);
-    if (editing && held) paint(false);
-    else if (held) place();
+    yaw += dx / steps;
+    pitch = clamp(pitch + dy / steps, -1.46, 1.43);
+    if (dragging && editing) paint(false);
+    else if (dragging) place();
   }
+}
+onmousemove = (e) => {
+  if (!live() || bot) return;
+  const f = $("sense").value * 0.00024;
+  turnView(-e.movementX * f, -e.movementY * f, held);
 };
 onkeyup = (e) => pressed.delete(e.code);
 onkeydown = (e) => {
@@ -864,6 +871,7 @@ function startPilot() {
   held = false;
   pressed.clear();
   pilotPreview = null;
+  pilotHeading = yaw;
   bot = owner({
     p,
     yaw,
@@ -884,10 +892,11 @@ function startPilot() {
         startEdit(b);
         return true;
       },
-      paintTile(index) {
-        if (!editing || tileUnderAim() !== 1 << index) return false;
-        paint(true);
-        return true;
+      drag(start, horizontal, vertical) {
+        if (!editing) return 0;
+        if (start) paint(true);
+        else turnView(horizontal - yaw, vertical - pitch, true);
+        return mask;
       },
       confirm() {
         finish(mask);
@@ -930,6 +939,7 @@ function simulate(dt) {
   if (bot) {
     const decision = bot(dt, motion.ground);
     pilotPreview = decision.preview;
+    pilotHeading = (-decision.heading * Math.PI) / 2;
     if (pilotPreview) selectPiece(pilotPreview.t);
     yaw = decision.yaw;
     pitch = decision.pitch;
@@ -966,11 +976,17 @@ function frame(now) {
     .sub(previous)
     .multiplyScalar(dt ? 1 / dt : 0);
   velocity.y = 0;
-  velocity.applyAxisAngle(new V(0, 1, 0), -yaw);
-  // Follow the reticle with the body, keeping fast edit flicks in the upper body.
-  const turn = yaw - hero.rotation.y;
-  hero.rotation.y +=
-    Math.atan2(Math.sin(turn), Math.cos(turn)) * (1 - Math.exp(-dt * 16));
+  // During fast edits the pilot plants its feet along the route. A
+  // bounded upper-body twist follows the camera independently.
+  const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
+  const facingGoal = bot
+    ? pilotHeading + 0.3 * clamp(wrap(yaw - pilotHeading), -1.3, 1.3)
+    : yaw;
+  const turn =
+    wrap(facingGoal - hero.rotation.y) * (1 - Math.exp(-dt * (bot ? 12 : 16)));
+  hero.rotation.y += bot ? clamp(turn, -dt * 8, dt * 8) : turn;
+  const twist = clamp(wrap(yaw - hero.rotation.y), -0.95, 0.95);
+  velocity.applyAxisAngle(new V(0, 1, 0), -hero.rotation.y);
   aim();
   const b = bot ? pilotPreview : candidate();
   const key =
@@ -1063,6 +1079,7 @@ function frame(now) {
     ground: motion.ground,
     crouch: motion.crouch,
     sliding: motion.sliding,
+    twist,
     speed: velocity.length(),
     sideways: velocity.x / 8,
     forward: -velocity.z,
