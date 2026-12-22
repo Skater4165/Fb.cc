@@ -484,6 +484,7 @@ shadow.rotation.x = -Math.PI / 2;
 scene.add(shadow);
 let cycle = 0,
   stride = 0,
+  strafe = 0,
   clock = 0,
   air = 0,
   landing = 0,
@@ -516,6 +517,9 @@ export function draw({
   wasAirborne = airborne;
   const blend = 1 - Math.exp(-dt * 17);
   stride += (Math.min(1, speed / 6) - stride) * blend;
+  // Carry the weight shift through a change of direction while the
+  // shoulders keep following the reticle independently of the hips.
+  strafe += (sideways - strafe) * (1 - Math.exp(-dt * 12));
   air += (Number(airborne) - air) * blend;
   cycle += (forward < -0.1 ? -1 : 1) * dt * (8 + speed * 1.37);
   pose = Math.max(0, pose - dt * 4.4);
@@ -532,16 +536,18 @@ export function draw({
     0.029 * run * Math.abs(Math.sin(cycle)) +
     0.005 * Math.sin(3 * clock) -
     compression;
-  body.rotation.y = -0.16 * swing + 0.32 * slide;
+  const hipTurn = -0.48 * strafe * (1 - slide);
+  body.position.x = 0.045 * strafe - 0.024 * Math.cos(cycle) * run;
+  body.rotation.y = hipTurn - 0.16 * swing + 0.32 * slide;
   torso.rotation.set(
     -0.17 * run - 0.08 * air - 0.6 * compression - 0.56 * crouch + 0.76 * slide,
-    0.29 * swing - 0.34 * reach + 0.55 * twist,
-    -0.12 * sideways,
+    0.29 * swing - 0.34 * reach + 0.55 * twist - 0.8 * hipTurn,
+    -0.19 * strafe,
   );
   head.rotation.set(
     0.48 * pitch + 0.12 * run + 0.38 * crouch - 0.65 * slide,
     -0.16 * swing + 0.45 * twist,
-    0.05 * sideways,
+    0.09 * strafe,
   );
   scarf.rotation.set(
     -0.32 - 0.58 * stride - 0.13 * Math.sin(clock * 6),
@@ -559,10 +565,11 @@ export function draw({
       compression * 7;
     thigh.rotation.x =
       0.07 +
-      run * (0.3 + phase * 0.74) +
+      run * (0.3 + phase * (0.74 - 0.32 * Math.abs(strafe))) +
       air * (s < 0 ? 1.17 : 0.25) +
       compression * 4;
-    thigh.rotation.z = 0.044 * s + sideways * (0.19 + 0.29 * phase);
+    thigh.rotation.z = 0.044 * s + strafe * (0.13 + 0.28 * phase * run);
+    foot.rotation.z = -thigh.rotation.z * (1 - air);
     // Fold the leg at both joints so the boot stays near the ground.
     thigh.rotation.x += (1.2 + phase * run * 0.23 - thigh.rotation.x) * crouch;
     shin.rotation.x = -knee + (knee - 2.35) * crouch;

@@ -75,7 +75,7 @@ try {
       response,
       body:
         (await response.text()) +
-        "\nwindow.state={p,pieces,clearArena,simulate,put,replace,get view(){return [yaw,pitch]},get selection(){return editing ? mask : 0},get auto(){return !!bot},get grid(){return editing?.obj.material.uniforms.size.value},get stats(){return [builds,edits,rate]}}",
+        "\nwindow.state={p,pieces,clearArena,simulate,put,replace,motion,get view(){return [yaw,pitch]},get selection(){return editing ? mask : 0},get auto(){return !!bot},get grid(){return editing?.obj.material.uniforms.size.value},get stats(){return [builds,edits,rate]}}",
     });
   });
   let base = "http://localhost:" + (process.env.PORT || 3000);
@@ -104,6 +104,17 @@ try {
     await page.evaluate(() => [...state.pieces.values()][0].mask),
     0,
   );
+  // A single bottom tile is only an intermediate drag, never a door.
+  const beforeInvalid = await page.evaluate(() => state.stats);
+  await press("f");
+  await page.mouse.down();
+  assert.equal(await page.evaluate(() => state.selection), 2);
+  await page.mouse.up();
+  assert.deepEqual(await page.evaluate(() => state.stats), beforeInvalid);
+  assert.equal(
+    await page.evaluate(() => [...state.pieces.values()][0].mask),
+    0,
+  );
   await press("f");
   await page.mouse.down();
   await page.evaluate(() =>
@@ -113,7 +124,47 @@ try {
   await page.keyboard.down("w");
   await page.waitForFunction(() => state.p.z < -2.4);
   await page.keyboard.up("w");
-  console.log("Wall drag edit and traversal passed");
+  console.log("Invalid wall rejection, door drag edit and traversal passed");
+  const buildTower = () =>
+    page.evaluate(() => {
+      state.clearArena();
+      const counts = [];
+      const build = (b) => {
+        state.put({ dir: 0, mask: 0, x: 0, ...b });
+        counts.push(state.pieces.size);
+      };
+      build({ t: 1, y: 3, z: -4 });
+      build({ t: 0, axis: 0, y: 0, z: -2 });
+      build({ t: 1, y: 3, z: -4 });
+      build({ t: 2, y: 3, z: -4 });
+      return counts;
+    });
+  assert.deepEqual(await buildTower(), [0, 1, 2, 3]);
+  // Drag across the top row. Both pieces must survive the draft and
+  // disappear on release when their only anchor becomes a short wall.
+  await press("f");
+  await page.evaluate(() =>
+    window.dispatchEvent(
+      new MouseEvent("mousemove", { movementX: -350, movementY: -270 }),
+    ),
+  );
+  await page.mouse.down();
+  await page.evaluate(() =>
+    window.dispatchEvent(new MouseEvent("mousemove", { movementX: 520 })),
+  );
+  assert.deepEqual(
+    await page.evaluate(() => [state.selection, state.pieces.size]),
+    [448, 3],
+  );
+  await page.mouse.up();
+  assert.deepEqual(
+    await page.evaluate(() => [...state.pieces.values()].map((b) => b.mask)),
+    [448],
+  );
+  await buildTower();
+  await press("x");
+  assert.equal(await page.evaluate(() => state.pieces.size), 0);
+  console.log("Unsupported placement, edit and deletion cascades passed");
   // For every roof edit verify the triangles the browser renders, including
   // their interiors, against the movement controller's surface function.
   const meshes = await page.evaluate(() => {
@@ -298,19 +349,34 @@ try {
     let longestStill = 0,
       still = 0,
       maxTurn = 0,
-      sweptTiles = 0;
+      sweptTiles = 0,
+      left = 0,
+      right = 0,
+      jumps = 0;
+    const turns = new Set();
     for (let i = 0; i < 3750; i++) {
       const { x, y, z } = state.p;
       const [yaw, pitch] = state.view;
       const selection = state.selection;
       state.simulate(0.008);
       const [nextYaw, nextPitch] = state.view;
+      const slope = state.motion.support;
+      if (slope?.t === 2 && Math.abs(state.p.y - state.motion.ground) < 0.01) {
+        turns.add(slope.dir);
+        const offset = [
+          state.p.x - slope.x,
+          state.p.z - slope.z,
+          slope.x - state.p.x,
+          slope.z - state.p.z,
+        ][slope.dir];
+        if (offset < -0.7) left++;
+        if (offset > 0.7) right++;
+      }
+      if (state.p.y > state.motion.ground + 0.2 && state.p.y > y) jumps++;
       const speed = Math.hypot(nextYaw - yaw, nextPitch - pitch) / 0.008;
       maxTurn = Math.max(maxTurn, speed);
       still =
-        Math.hypot(x - state.p.x, y - state.p.y, z - state.p.z) < 0.002
-          ? still + 0.008
-          : 0;
+        Math.hypot(x - state.p.x, z - state.p.z) < 0.004 ? still + 0.008 : 0;
       longestStill = Math.max(longestStill, still);
       if (state.grid) {
         gridFrames++;
@@ -332,6 +398,10 @@ try {
       maxTurn,
       longestStill,
       sweptTiles,
+      left,
+      right,
+      jumps,
+      directions: turns.size,
     };
   });
   assert.ok(
@@ -343,7 +413,11 @@ try {
     JSON.stringify(run),
   );
   assert.ok(
-    run.maxTurn <= 12.001 && run.longestStill < 1.2 && run.sweptTiles >= 5,
+    run.maxTurn <= 12.001 && run.longestStill < 0.1 && run.sweptTiles >= 5,
+    JSON.stringify(run),
+  );
+  assert.ok(
+    run.left > 10 && run.right > 10 && run.directions > 1 && run.jumps > 0,
     JSON.stringify(run),
   );
   await press("w");

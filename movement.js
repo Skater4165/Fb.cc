@@ -95,6 +95,9 @@ export function createMotion(p, pieces, standingHeight) {
     for (let pass = 0; pass < 2; pass++) {
       let touched = false;
       for (const wall of walls) {
+        // At a ramp crest the leading edge of the round body reaches
+        // the wall below before the feet reach the next floor.
+        if (p.y >= wall.y + 3 - stepUp) continue;
         const contact = wallContact(wall, p, body);
         if (!contact || !contact.distance) continue;
         const nx = contact.x / contact.distance;

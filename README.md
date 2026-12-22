@@ -18,13 +18,27 @@ Single-player desktop freebuilding sandbox. Requires Node 20+, a WebGL 2 browser
 | Right mouse in edit | Restore the current piece |
 | Tab | Settings, rebind keys, sensitivity, respawn and clear arena |
 
-Walls use a 3×3 cut grid. Drag down the middle two lower tiles for a doorway. Select three or six tiles in a staircase pattern against a corner for a diagonal cut. Floors use a 2×2 cut grid. Cone edits raise selected corners. Gold outlines mark the tile under your crosshair and X marks show your selection. Right click restores the original shape and direction. To climb, face forward, equip a ramp, hold build and walk forward. Aim level for distant walls and floors, down for nearby pieces, or up for overhead pieces. Building is unrestricted by resources or structural support. The arena is temporary and resets on reload.
+To climb, face forward, equip a ramp, hold build and walk forward. Aim level for distant walls and floors, down for nearby pieces, or up for overhead pieces. Materials are unlimited. The arena resets on reload.
+
+## Structural support
+
+Every piece needs a path back to the starting platform. A red preview and “Needs support” mean the placement would float. Connect an edge to the platform or an existing build. Touching just one corner is insufficient. You can hang a wall from a floor to support a lower landing.
+
+Edits, resets, ramp flips and deletions immediately recheck the affected connections. For example, shortening a wall removes a floor resting only on its top edge, along with any pieces that floor carries. Give the floor a second support to keep it up.
+
+## Grid edits
+
+Gold outlines mark the tile under your crosshair and X marks show your selection. Red selections are incomplete or invalid. Keep dragging to finish the pattern. Confirming an invalid edit leaves the original piece in place. Right click restores the original shape and direction.
+
+- Walls use a 3×3 grid. The supported patterns include windows, doors, side arches, shortened walls and diagonal cuts. Drag down the middle two lower tiles for a doorway. Select three or six tiles in a staircase pattern against a corner for a diagonal cut.
+- Floors use a 2×2 grid. Leave at least one tile, with all remaining tiles joined along edges. Two opposite corners alone cannot form a floor.
+- Ramps and cones use a flat 2×2 grid. See the gestures below.
 
 ## Movement and phasing
 
 You can jump just after leaving a ledge or press jump just before landing. Aim through an opening to place a build on the far side. Solid walls stop placements. While bridging from a floor, hold build to fill the gap before extending to the more distant square. Aim steeply down to catch a fall with a floor, or up to place a ceiling. Place floors, cones and ramps ahead during a climb to line them up with the top of the slope.
 
-If a placement, edit or reset would trap you inside a piece, that piece turns translucent amber. If your feet are at most 52% of your current body height below the surface and there is headroom, you snap onto it. This works on floors, ramps and cones, including edits, and scales down while crouching. Otherwise walk or jump clear and the piece becomes solid again. Other pieces keep blocking movement. To practice sliding, edit out the bottom center wall tile, sprint toward it, then hold Z. You stay low until you have headroom.
+If a placement, edit or reset would trap you inside a piece, that piece turns translucent amber. If your feet are at most 52% of your current body height below the surface and there is headroom, you snap onto it. This works on floors, ramps and cones, including edits, and scales down while crouching. Otherwise walk or jump clear and the piece becomes solid again. Other pieces keep blocking movement. To slide, start sprinting and hold Z. You stay low until you have headroom.
 
 ## Ramp and cone edits
 
@@ -38,10 +52,10 @@ In Settings, click a binding and press the new key or mouse button. Mouse 4 and 
 
 ## Owner
 
-The server generates a private file named `.owner-key` at first launch. Copy its contents into Settings → Owner key. Keep the file private. Use HTTPS if hosting remotely. Reload to lock the controls. Auto-freebuild starts where you stand. The pilot scouts two cells ahead, links overhead edits with wall cuts, opens and resets windows, and turns onto protected ramps. It finds a short path through each selection and traces it with one continuous crosshair drag. The edit only commits if the painted tiles match the intended shape. After gaining height it can place a catch floor, edit down one or two levels, close the opening overhead and climb again. It can edit existing builds. Move, build, or stop it in Settings to take over. Time scale affects movement, animations, the pilot and the session clock.
+The server generates a private file named `.owner-key` at first launch. Copy its contents into Settings → Owner key. Keep the file private. Use HTTPS if hosting remotely. Reload to lock the controls. Auto-freebuild starts where you stand. The pilot scouts two cells ahead, strafes across open ramps and lines up with the clear side of an edit. It links overhead edits with wall cuts, opens and resets windows, and makes protected turns with side jumps. It can also turn a cone into the next slope by raising the two far corners. It finds a short path through each selection and traces it with one continuous crosshair drag. The edit only commits if the painted tiles match the intended shape. After gaining height it can hang a supporting wall and catch floor, edit down one or two levels, close the opening overhead and climb again. It can edit existing builds. Move, build, or stop it in Settings to take over. Time scale affects movement, animations, the pilot and the session clock.
 
 Only the authenticated browser gets the pilot module and unlocks the slider. This is a local simulation. Users with developer tools can modify their own physics. There is no shared competitive server or anti-cheat.
 
 ## Tests
 
-Run `node mechanics.test.js` to check movement, phasing and cone geometry. With the server running, run `npm test` for the full suite, including browser checks for each of the 15 cone shapes and the flat ramp grid. Set CHROMIUM to the Chromium executable if it differs from /usr/bin/chromium. The tests cover ramp geometry and reach, doorway traversal, mouse bindings, continuous ramp climbing, guest denial, owner controls and pilot handoff.
+Run `node mechanics.test.js` to check movement, phasing, edit patterns, support after edits and chain collapses. With the server running, run `npm test` for the full suite, including browser checks for each of the 15 cone shapes and the flat ramp grid. Set CHROMIUM to the Chromium executable if it differs from /usr/bin/chromium. The tests cover ramp geometry and reach, doorway traversal, mouse bindings, continuous ramp climbing, guest denial, owner controls, pilot strafing, continuous movement and manual takeover.

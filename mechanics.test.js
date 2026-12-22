@@ -1,7 +1,16 @@
 import assert from "node:assert/strict";
 import { createMotion } from "./movement.js";
 import { strokeCurve, strokeRoute } from "./owner.js";
-import { bit, coneHeight, targetPiece, rampHeight } from "./builds.js";
+import { createStructure } from "./support.js";
+import {
+  validEdit,
+  reverseRamp,
+  rotateRamp,
+  bit,
+  coneHeight,
+  targetPiece,
+  rampHeight,
+} from "./builds.js";
 
 const close = (a, b) => assert.ok(Math.abs(a - b) < 0.0001, a + " != " + b);
 const wall = (mask = 0) => ({ t: 0, axis: 0, x: 0, y: 0, z: -2, mask });
@@ -136,7 +145,7 @@ for (const t of [2, 3]) {
   assert.ok(p.y > 0.45, "buffer a jump just before landing");
 }
 {
-  const { m, p, run } = rig([wall(2)]);
+  const { m, p, run } = rig([{ ...wall(), y: 1 }]);
   run(60, -6);
   close(p.z, -1.78);
   run(9, -6, 0, true);
@@ -148,7 +157,7 @@ for (const t of [2, 3]) {
   assert.ok(p.z < -3 && m.crouch < 0.05);
 }
 {
-  const { m, p, run } = rig([wall(2)]);
+  const { m, p, run } = rig([{ ...wall(), y: 1 }]);
   run(24, -8);
   run(25, -8, 0, true);
   assert.ok(m.sliding && p.z < -2.3);
@@ -220,7 +229,7 @@ console.log("Crosshair placement, openings, phase lift and headroom passed");
 // Check every pilot pattern from each preferred starting corner. Rounded
 // bends must sweep the entire requested mask without grazing a spare cell.
 for (const [n, patterns] of [
-  [3, [16, 18, 27, 54, 63, 95, 311]],
+  [3, [16, 18, 27, 54, 95, 311]],
   [2, [1, 2, 4, 8, 3, 5, 10, 12, 7, 11, 13, 14]],
 ]) {
   for (const target of patterns) {
@@ -241,3 +250,110 @@ assert.equal(
   undefined,
 );
 console.log("Gap-free bridging and continuous edit strokes passed");
+
+// Validate the final selection, including the holes left by a turned stair.
+const wallMasks = [
+  0, 8, 16, 32, 40, 9, 18, 36, 41, 44, 27, 54, 448, 504, 11, 38, 200, 416, 95,
+  311, 473, 500,
+];
+for (let mask = 0; mask < 512; mask++) {
+  assert.equal(validEdit(0, mask), wallMasks.includes(mask));
+  assert.equal(validEdit(1, mask), mask < 15 && mask !== 6 && mask !== 9);
+  assert.equal(validEdit(3, mask), mask < 15);
+}
+for (let ramp of [
+  { dir: 0, mask: 0 },
+  { dir: 0, mask: 5 },
+  { dir: 0, mask: 10 },
+  { dir: 0, mask: 8, path: [2, 0, 1] },
+  { dir: 0, mask: 0, path: [2, 0, 1, 3] },
+]) {
+  for (let i = 0; i < 4; i++) {
+    assert.ok(validEdit(2, ramp.mask, ramp));
+    assert.ok(validEdit(2, ramp.mask, reverseRamp(ramp)));
+    ramp = rotateRamp(ramp);
+  }
+}
+for (const ramp of [
+  { dir: 0, mask: 3 },
+  { dir: 0, mask: 8, path: [2, 1, 0] },
+  { dir: 0, mask: 9, path: [2, 0, 1] },
+  { dir: 3, mask: 8, path: [2, 0, 1] },
+  { dir: 0, mask: 0, path: [2, 0, 2, 3] },
+])
+  assert.ok(!validEdit(2, ramp.mask, ramp));
+console.log("Edit templates, including rotated and reversed stairs, passed");
+
+const floorAt = (x, z, y = 3) => ({ t: 1, x, y, z, mask: 0 });
+{
+  const graph = createStructure();
+  const base = wall(),
+    floor = floorAt(0, 0),
+    extension = floorAt(0, 4);
+  assert.ok(!graph.add(floorAt(32, 0, 0)));
+  assert.ok(!graph.add(floor));
+  assert.ok(graph.add(base) && graph.add(floor));
+  assert.ok(!graph.add(floorAt(4, 4)), "single corner cannot support a floor");
+  assert.ok(graph.add(extension));
+  floor.mask = 1;
+  assert.deepEqual(graph.change(floor), [], "half the shared edge is intact");
+  floor.mask = 3;
+  assert.deepEqual(new Set(graph.change(floor)), new Set([floor, extension]));
+  assert.ok(!graph.supported(extension));
+  assert.ok(graph.add(floorAt(0, 0)), "grounded wall still present");
+  graph.clear();
+  assert.ok(!graph.supported(floorAt(0, 0)));
+}
+{
+  const graph = createStructure();
+  const north = wall(),
+    south = { ...wall(), z: 6 };
+  const bridge = [floorAt(0, 0), floorAt(0, 4), floorAt(4, 4), floorAt(4, 0)];
+  for (const b of [north, ...bridge, south]) assert.ok(graph.add(b));
+  north.mask = 448;
+  assert.deepEqual(
+    graph.change(north),
+    [],
+    "other end of bridge carries the load",
+  );
+  assert.deepEqual(
+    new Set(graph.change(south, true)),
+    new Set(bridge),
+    "detached loops collapse",
+  );
+}
+{
+  const graph = createStructure();
+  const ramp = { t: 2, x: 0, z: 0, y: 0, dir: 0, mask: 0 },
+    high = floorAt(0, -4);
+  assert.ok(graph.add(ramp) && graph.add(high));
+  ramp.dir = 2;
+  assert.deepEqual(graph.change(ramp), [high]);
+  // The leading edge of the player should clear a wall underneath the crest.
+  const { run, p } = rig([ramp, { ...wall(), z: 2 }, floorAt(0, 4)], {
+    y: 1.5,
+  });
+  run(65, 6);
+  assert.ok(p.z > 2.5);
+  close(p.y, 3);
+}
+{
+  const graph = createStructure();
+  const base = wall(),
+    cap = { t: 3, x: 0, y: 3, z: 0, mask: 0 };
+  assert.ok(graph.add(base) && graph.add(cap));
+  cap.mask = 3;
+  assert.deepEqual(
+    graph.change(cap),
+    [cap],
+    "raised edge lost its only connection",
+  );
+  const panel = { ...wall(), y: 3 };
+  assert.ok(graph.add(panel));
+  // Removing an entire bottom edge leaves only a tip at its support.
+  panel.mask = 95;
+  assert.deepEqual(graph.change(panel), [panel]);
+}
+console.log(
+  "Support edges, edits, flips, alternate anchors and cascading collapse passed",
+);

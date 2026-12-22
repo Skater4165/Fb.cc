@@ -117,6 +117,107 @@ export function uv(b, q) {
   ];
 }
 
+// Wall bits run left to right, starting at the bottom. Restrict final
+// edits to known templates, while allowing any intermediate drag shape.
+const wallEdits = new Set([
+  0,
+  8,
+  16,
+  32,
+  40, // window, double window
+  9,
+  18,
+  36,
+  41,
+  44, // door, outer door with opposite window
+  27,
+  54, // left and right arch
+  448,
+  504, // low walls
+  ...cornerCuts.keys(), // three- and six-panel diagonal cuts
+]);
+export function validEdit(type, mask, ramp) {
+  if (!Number.isInteger(mask) || mask < 0) return false;
+  if (type === 0) return wallEdits.has(mask);
+  if (mask >= 15) return false;
+  if (type === 1) return mask !== 6 && mask !== 9;
+  if (type === 3) return true;
+  if (
+    type !== 2 ||
+    !ramp ||
+    ramp.mask !== mask ||
+    !Number.isInteger(ramp.dir) ||
+    ramp.dir < 0 ||
+    ramp.dir > 3
+  )
+    return false;
+  const { dir, path } = ramp;
+  if (!path)
+    return (
+      mask === 0 ||
+      (dir % 2 ? mask === 3 || mask === 12 : mask === 5 || mask === 10)
+    );
+  if (!Array.isArray(path) || (path.length !== 3 && path.length !== 4))
+    return false;
+  let remaining = 15;
+  for (let i = 0; i < path.length; i++) {
+    const tile = path[i];
+    if (
+      !Number.isInteger(tile) ||
+      tile < 0 ||
+      tile > 3 ||
+      !(remaining & (1 << tile))
+    )
+      return false;
+    if (i && (tile ^ path[i - 1]) === 3) return false;
+    remaining ^= 1 << tile;
+  }
+  return remaining === mask && dir === direction(path[0], path[1]);
+}
+
+export function pointAt(b, u, v, tile) {
+  if (b.t === 0)
+    return [
+      b.x + (b.axis ? 0 : u - 0.5) * 4,
+      b.y + 3 * v,
+      b.z + (b.axis ? u - 0.5 : 0) * 4,
+    ];
+  return [b.x + 4 * u - 2, b.y + height(b, u, v, tile), b.z + 4 * v - 2];
+}
+
+// The support graph, the visible mesh and the editable footprint all
+// consume this subdivision. An editing overlay never replaces solid faces.
+export function* panels(b, intact = false) {
+  const n = b.t ? 2 : 3;
+  const plane = !intact && cornerPlane(b);
+  for (let j = 0; j < n; j++)
+    for (let i = 0; i < n; i++) {
+      const u = i / n,
+        v = j / n,
+        s = 1 / n;
+      if (!intact && !plane && hole(b, u + s / 2, v + s / 2)) continue;
+      const corners = [
+        [u, v],
+        [u + s, v],
+        [u + s, v + s],
+        [u, v + s],
+      ];
+      const boundary = [0, 1, 2, 3].filter(
+        (k) => !plane || plane(...corners[k]) >= -1e-6,
+      );
+      if (boundary.length < 3) continue;
+      const points = corners.map(([x, y]) => pointAt(b, x, y, i + j * n));
+      const diagonal = b.t === 3 && i !== j ? 1 : 0;
+      const indices =
+        boundary.length === 3
+          ? boundary
+          : diagonal
+            ? [0, 1, 3, 1, 2, 3]
+            : [0, 1, 2, 0, 2, 3];
+      yield { corners, points, boundary, indices, diagonal };
+    }
+}
+
 // Start on a center rail to choose a full-width flight. Dragging through
 // quadrants traces a narrow stair. Backtracking shortens the stroke.
 export function rampStroke(stroke, u, v, dir) {
@@ -161,7 +262,7 @@ export function rampStroke(stroke, u, v, dir) {
 
 // Exit direction for a straight stair, turned stair or sloped roof.
 const roofDirection = { 3: 0, 10: 1, 12: 2, 5: 3 };
-function uphill(support) {
+export function uphill(support) {
   if (support?.t === 3) return roofDirection[support.mask];
   if (support?.t !== 2) return;
   return support.path

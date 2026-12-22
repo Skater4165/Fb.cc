@@ -15,6 +15,7 @@ http
       ["/game.js", "game.js"],
       ["/builds.js", "builds.js"],
       ["/movement.js", "movement.js"],
+      ["/support.js", "support.js"],
       ["/scene.js", "scene.js"],
       ["/three.module.js", "node_modules/three/build/three.module.js"],
       ["/three.core.js", "node_modules/three/build/three.core.js"],

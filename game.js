@@ -3,10 +3,13 @@ import {
   snap,
   clamp,
   bit,
-  cornerPlane,
+  panels,
+  pointAt,
+  validEdit,
   height,
   hole,
   uv,
+  uphill,
   rampStroke,
   rotateRamp,
   reverseRamp,
@@ -16,6 +19,7 @@ import {
   DZ,
   reach,
 } from "./builds.js";
+import { createStructure } from "./support.js";
 import { createMotion } from "./movement.js";
 import * as T from "./three.module.js";
 import {
@@ -32,6 +36,7 @@ const $ = (id) => document.getElementById(id),
   p = hero.position,
   ray = new T.Raycaster(),
   pieces = new Map(),
+  structure = createStructure(),
   motion = createMotion(p, pieces, playerHeight),
   pressed = new Set();
 const types = ["Wall", "Floor", "Ramp", "Cone"],
@@ -69,6 +74,8 @@ let binds = { ...defaults, ...savedBinds },
   brush,
   ghost,
   previewKey,
+  notice = "",
+  noticeUntil = 0,
   pilotPreview,
   pilotHeading,
   bot,
@@ -183,13 +190,7 @@ const id = (b) =>
   [b.t === 0 ? "w" + b.axis : b.t === 1 ? "f" : "s", b.x, b.y, b.z].join(":");
 
 function coord(b, u, v, tile) {
-  if (!b.t)
-    return new V(
-      b.x + (b.axis ? 0 : u - 0.5) * 4,
-      b.y + 3 * v,
-      b.z + (b.axis ? u - 0.5 : 0) * 4,
-    );
-  return new V(b.x + 4 * u - 2, b.y + height(b, u, v, tile), b.z + 4 * v - 2);
+  return new V(...pointAt(b, u, v, tile));
 }
 // The edit surface stays intact while dragging, including over existing holes.
 // UV coordinates use the same world-space axes as collision and tile selection.
@@ -204,6 +205,7 @@ function editMaterial(n) {
     uniforms: {
       size: { value: n },
       selection: { value: mask },
+      invalid: { value: false },
       hover: { value: 0 },
       arrow: {
         value: [
@@ -219,6 +221,7 @@ function editMaterial(n) {
 void main(){tileUV=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
     fragmentShader: `varying vec2 tileUV;
 uniform float size,selection,hover;
+uniform bool invalid;
 uniform vec2 arrow[4];
 uniform int segments;
 float arrowDistance(vec2 a,vec2 b){
@@ -234,7 +237,7 @@ bool focus=abs(hover-index)<.1;
 float edge=.5-max(dist.x,dist.y);
 float aa=max(.001,fwidth(edge));
 vec3 color=mix(vec3(.015,.27,.78),vec3(.04,.62,1.),.25+.6*local.y);
-if(marked)color=vec3(.18,.24,.33);
+if(marked)color=invalid ? vec3(.92,.1,.12) : vec3(.18,.24,.33);
 if(focus)color+=vec3(.02,.16,.18);
 // The cross marks the two full-width drag zones.
 if(segments>0) {
@@ -402,61 +405,37 @@ function mesh(b, style = "solid") {
   // Ramps and cones paint on a flat footprint. Keep the actual slope
   // for physics and the draft, independent of this pointer target.
   const surface = grid && b.t >= 2 ? { ...b, t: 1 } : b;
-  for (let j = 0; j < n; j++)
-    for (let i = 0; i < n; i++) {
-      let u = i / n,
-        v = j / n,
-        s = 1 / n,
-        cut = hole(b, u + s / 2, v + s / 2);
-      const plane = solid && cornerPlane(b);
-      if ((solid || draft) && cut && !plane) continue;
-      let corners = [
-        [u, v],
-        [u + s, v],
-        [u + s, v + s],
-        [u, v + s],
-      ];
-      let points = corners.map(([x, y]) => coord(surface, x, y, i + j * n));
-      const boundary = [0, 1, 2, 3].filter(
-        (k) => !plane || plane(...corners[k]) >= -1e-6,
-      );
-      if (boundary.length < 3) continue;
-      const indices =
-        boundary.length === 3
-          ? boundary
-          : b.t === 3 && i !== j
-            ? [0, 1, 3, 1, 2, 3]
-            : [0, 1, 2, 0, 2, 3];
-      for (const k of indices) {
-        verts.push(...points[k]);
-        panelUV.push(...corners[k]);
-        uvs.push(
-          ...(grid
-            ? corners[k]
-            : [
-                [0, 0],
-                [1, 0],
-                [1, 1],
-                [0, 1],
-              ][k]),
-        );
-      }
-      // Split each cone quadrant along its corner-to-center diagonal.
-      // Outline the crease only where the two triangles are non-coplanar.
-      if (
-        b.t === 3 &&
-        Math.abs(points[0].y + points[2].y - points[1].y - points[3].y) > 1e-5
-      ) {
-        const k = i === j ? 0 : 1;
-        lines.push(...points[k], ...points[k + 2]);
-      }
-      boundary.forEach((k, i) =>
-        lines.push(
-          ...points[k],
-          ...points[boundary[(i + 1) % boundary.length]],
-        ),
+  for (const { corners, points, boundary, indices, diagonal } of panels(
+    surface,
+    grid,
+  )) {
+    for (const k of indices) {
+      verts.push(...points[k]);
+      panelUV.push(...corners[k]);
+      uvs.push(
+        ...(grid
+          ? corners[k]
+          : [
+              [0, 0],
+              [1, 0],
+              [1, 1],
+              [0, 1],
+            ][k]),
       );
     }
+    // Split each cone quadrant along its corner-to-center diagonal.
+    // Outline the crease only where the two triangles are non-coplanar.
+    if (
+      b.t === 3 &&
+      Math.abs(points[0][1] + points[2][1] - points[1][1] - points[3][1]) > 1e-5
+    ) {
+      const k = diagonal;
+      lines.push(...points[k], ...points[k + 2]);
+    }
+    boundary.forEach((k, i) =>
+      lines.push(...points[k], ...points[boundary[(i + 1) % boundary.length]]),
+    );
+  }
   function geom(a) {
     return new T.BufferGeometry().setAttribute(
       "position",
@@ -527,6 +506,7 @@ function dispose(m) {
   });
 }
 function replace(b) {
+  if (!pieces.has(id(b))) return;
   dispose(b.obj);
   b.obj = mesh(b, editing === b ? "edit" : "solid");
 }
@@ -535,6 +515,7 @@ function put(b) {
   if (pieces.has(k)) return pieces.get(k);
   b.originalDir = b.dir;
   b.mask = 0;
+  if (!structure.add(b)) return;
   pieces.set(k, b);
   motion.changed(b);
   animate(b, "place");
@@ -543,9 +524,28 @@ function put(b) {
   tone(310 + b.t * 45);
   return b;
 }
-function remove(b) {
+function notify(text) {
+  notice = text;
+  noticeUntil = performance.now() + 850;
+}
+function discard(b) {
   dispose(b.obj);
   pieces.delete(id(b));
+}
+function reconnect(b, deleting = false) {
+  if (deleting) discard(b);
+  const dropped = structure.change(b, deleting);
+  for (const part of dropped) discard(part);
+  if (dropped.length) {
+    tone(124);
+    if (!bot)
+      notify(
+        dropped.length +
+          " unsupported " +
+          (dropped.length === 1 ? "piece" : "pieces") +
+          " removed",
+      );
+  }
 }
 function candidate() {
   return targetPiece(p, yaw, pitch, tool, rot, motion.support, motion.falling, {
@@ -588,13 +588,17 @@ function hit() {
   return solid?.object.userData.b ?? editedTarget();
 }
 function applyEdit(b, m, ramp) {
-  if (m === (b.t ? 15 : 511)) return false;
+  if (!validEdit(b.t, m, ramp)) {
+    if (!bot) notify("Invalid " + types[b.t].toLowerCase() + " edit");
+    return false;
+  }
   const changedRamp =
     b.t === 2 && (b.dir !== ramp.dir || String(b.path) !== String(ramp.path));
   if (m === b.mask && !changedRamp) return false;
   if (b.t === 2) Object.assign(b, ramp);
   b.mask = m;
-  motion.changed(b);
+  reconnect(b);
+  if (pieces.has(id(b))) motion.changed(b);
   edits++;
   tone(880);
   animate(b, "edit");
@@ -608,8 +612,9 @@ function finish(m) {
   stroke = null;
   dispose(draftMesh);
   draftMesh = draftKey = null;
-  if (m !== undefined) applyEdit(b, m, rampDraft);
+  const changed = m !== undefined && applyEdit(b, m, rampDraft);
   replace(b);
+  return changed;
 }
 function paint(start) {
   aim();
@@ -738,7 +743,7 @@ function actionDown(code) {
     const b = editing || hit();
     finish();
     if (b) {
-      remove(b);
+      reconnect(b, true);
       gesture("edit");
       tone(185);
     }
@@ -830,7 +835,9 @@ function respawn() {
 }
 function clearArena() {
   respawn();
-  for (let b of pieces.values()) remove(b);
+  structure.clear();
+  for (let b of pieces.values()) discard(b);
+  noticeUntil = 0;
   elapsed = edits = builds = 0;
 }
 $("spawn").onclick = respawn;
@@ -899,7 +906,7 @@ function startPilot() {
         return mask;
       },
       confirm() {
-        finish(mask);
+        return finish(mask);
       },
       reset() {
         if (editing) resetEdit(editing);
@@ -915,6 +922,10 @@ function startPilot() {
     height,
     uv,
     hole,
+    validEdit,
+    uphill,
+    supported: structure.supported,
+    retainsContact: structure.retainsContact,
     place(b) {
       if (
         pieces.has(id(b)) ||
@@ -922,7 +933,7 @@ function startPilot() {
       )
         return;
       selectPiece(b.t);
-      put(b);
+      return !!put(b);
     },
   });
   ui();
@@ -989,11 +1000,18 @@ function frame(now) {
   velocity.applyAxisAngle(new V(0, 1, 0), -hero.rotation.y);
   aim();
   const b = bot ? pilotPreview : candidate();
-  const key =
-    !b || editing || pieces.has(id(b)) ? null : id(b) + ":" + b.t + ":" + b.dir;
+  const preview = b && !editing && !pieces.has(id(b));
+  const blocked = preview && !structure.supported(b);
+  const key = preview ? [id(b), b.t, b.dir, blocked].join(":") : null;
   if (key !== previewKey) {
     dispose(ghost);
     ghost = key ? mesh({ ...b, mask: 0 }, "preview") : null;
+    if (blocked) {
+      ghost.material.map = null;
+      ghost.material.color.setHex(0xf23e48);
+      ghost.material.opacity = 0.36;
+      ghost.children[0].material.color.setHex(0xff7882);
+    }
     previewKey = key;
   }
   let phasing = false;
@@ -1031,6 +1049,7 @@ function frame(now) {
     let uniforms = editing.obj.material.uniforms;
     uniforms.hover.value = tileUnderAim();
     if (held && uniforms.hover.value) paint(false);
+    uniforms.invalid.value = !bot && !validEdit(editing.t, mask, rampDraft);
   }
   $("phase").hidden = !live() || !phasing;
   let aimed = live() && !editing && !bot && hit();
@@ -1061,6 +1080,12 @@ function frame(now) {
           (release.checked ? "Release" : label("Edit")) +
           " to confirm   •   RMB reset"
         : "";
+  if (live() && !bot) {
+    if (editing?.obj.material.uniforms.invalid.value)
+      tip = "Invalid edit  •  Keep selecting or reset";
+    else if (!editing && now < noticeUntil) tip = notice;
+    else if (!editing && blocked) tip = "Needs support";
+  }
   $("tip").hidden = !tip;
   $("tip").textContent = tip;
   $("count").textContent = builds;
