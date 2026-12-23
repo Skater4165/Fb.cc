@@ -333,6 +333,8 @@ try {
   });
   await page.click("#auto");
   await locked();
+  assert.equal(await page.locator("#tips").isVisible(), false);
+  assert.equal(await page.locator("#bar kbd").first().isVisible(), false);
   await page.waitForFunction((height) => state.p.y > height + 0.3, before[0]);
   assert.ok(
     await page.evaluate(
@@ -422,6 +424,7 @@ try {
   );
   await press("w");
   assert.equal(await page.evaluate(() => state.auto), false);
+  assert.equal(await page.locator("#bar kbd").first().isVisible(), true);
   assert.deepEqual(errors, []);
   console.log("Owner access, speed and automatic builds passed");
 } finally {

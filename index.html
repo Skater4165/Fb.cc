@@ -298,6 +298,75 @@
         top: 20%;
       }
     }
+    /* Give the pilot a clear frame, keeping the active tool and timing. */
+    .piloting #tips,
+    .piloting #compass,
+    .piloting .slot kbd,
+    .piloting .slot small {
+      display: none;
+    }
+    .piloting #brand strong {
+      font-size: 21px;
+      letter-spacing: -0.8px;
+    }
+    .piloting #brand small {
+      font-size: 9px;
+      letter-spacing: 1.4px;
+    }
+    .piloting header .row > svg {
+      width: 36px;
+      height: 34px;
+    }
+    .piloting #settings {
+      font-size: 0;
+      gap: 4px;
+      padding: 6px 8px;
+    }
+    .piloting #settings kbd {
+      font-size: 11px;
+      border: none;
+      background: none;
+    }
+    .piloting #settings,
+    .piloting #stats,
+    .piloting .slot {
+      border-radius: 5px;
+      background: #0a1c32aa;
+      border: 1px solid #d5edff45;
+    }
+    .piloting #stats {
+      gap: 16px;
+      padding: 6px 13px;
+      font-variant-numeric: tabular-nums;
+    }
+    .piloting #stats b {
+      font-size: 17px;
+    }
+    .piloting #stats small {
+      margin-top: 1px;
+      color: #dbf2ff;
+      font-size: 9px;
+    }
+    .piloting #bar {
+      gap: 4px;
+    }
+    .piloting .slot {
+      width: 46px;
+      height: 46px;
+      padding: 5px;
+      transition: transform 85ms ease-out, background-color 85ms ease-out;
+    }
+    .piloting .slot svg {
+      width: 34px;
+      height: 34px;
+    }
+    .piloting .slot.on {
+      background: #164d74e6;
+      outline: none;
+      border-color: #ffbf50;
+      box-shadow: inset 0 -3px #ffb333;
+      transform: translateY(-3px);
+    }
   </style>
   <div id="hud">
     <header>

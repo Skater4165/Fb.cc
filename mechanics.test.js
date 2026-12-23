@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createMotion } from "./movement.js";
-import { strokeCurve, strokeRoute } from "./owner.js";
+import { createStrokePlanner } from "./owner.js";
 import { createStructure } from "./support.js";
 import {
   validEdit,
@@ -226,30 +226,75 @@ console.log("Crosshair placement, openings, phase lift and headroom passed");
     -8,
   );
 }
-// Check every pilot pattern from each preferred starting corner. Rounded
-// bends must sweep the entire requested mask without grazing a spare cell.
-for (const [n, patterns] of [
-  [3, [16, 18, 27, 54, 95, 311]],
-  [2, [1, 2, 4, 8, 3, 5, 10, 12, 7, 11, 13, 14]],
-]) {
-  for (const target of patterns) {
-    const tiles = Array.from({ length: n * n }, (_, i) => i).filter(
-      (i) => target & (1 << i),
-    );
-    for (const start of tiles) {
-      const path = strokeRoute(tiles, n, (i) => (i === start ? 0 : 2));
-      const curve = strokeCurve(path, n);
-      let selection = 0;
-      for (let i = 0; i <= 120; i++) selection |= bit(...curve(i / 120), n);
-      assert.equal(selection, target);
+// Sweep from different approach angles using the same grid tests as the
+// reticle. Repeated masks should have distinct lines in either direction.
+{
+  let seed = 89;
+  const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const plan = createStrokePlanner(random);
+  const used = new Set();
+  for (const [n, patterns] of [
+    [3, [16, 18, 27, 54, 95, 311]],
+    [2, [1, 2, 4, 8, 3, 5, 10, 12, 7, 11, 13, 14]],
+  ]) {
+    for (const target of patterns) {
+      const tiles = Array.from({ length: n * n }, (_, i) => i).filter(
+        (i) => target & (1 << i),
+      );
+      for (let attempt = 0; attempt < 24; attempt++) {
+        const start = tiles[attempt % tiles.length];
+        const x = ((start % n) + 0.5) / n,
+          y = (Math.floor(start / n) + 0.5) / n;
+        const project = ([u, v]) => [u - x, v - y];
+        const stroke = plan(tiles, n, project, [0, 0], { cone: n === 2 });
+        assert.ok(stroke);
+        const line = [];
+        let selection = 0,
+          travel = 0,
+          previous;
+        for (let i = 0; i <= 120; i++) {
+          const point = stroke.at(i / 120);
+          selection |= bit(...point, n);
+          if (i % 10 === 0) line.push(point.map((c) => c.toFixed(4)).join(","));
+          if (previous)
+            travel += Math.hypot(
+              point[0] - previous[0],
+              point[1] - previous[1],
+            );
+          previous = point;
+        }
+        assert.equal(selection, target);
+        if (tiles.length === 2)
+          assert.ok(travel < 0.45 / n, "clip the shared seam");
+        if (n === 3 && tiles.length === 4)
+          assert.ok(travel < 0.32, "stay near the arch junction");
+        const key = line.join("/");
+        assert.ok(!used.has(key), "route repeated");
+        used.add(key);
+        used.add(line.reverse().join("/"));
+      }
     }
   }
+  assert.equal(
+    plan([0, 3], 2, (p) => p, [0, 0]),
+    undefined,
+  );
+  // From just inside the opening, pick up a roof stroke at the point
+  // where the floor drag ended, then sweep toward the exit.
+  const entry = [0.58, 0.36];
+  const roof = createStrokePlanner(random)(
+    [0, 1],
+    2,
+    ([x, y]) => [x - entry[0], y - entry[1]],
+    [-0.2, 0],
+    { entry, cone: true },
+  );
+  assert.ok(Math.hypot(...roof.at(0).map((v, i) => v - entry[i])) < 0.04);
+  assert.ok(roof.at(1)[0] < 0.5);
 }
-assert.equal(
-  strokeRoute([0, 3], 2, () => 0),
-  undefined,
+console.log(
+  "Gap-free bridging, distinct compact edit strokes and stacked handoffs passed",
 );
-console.log("Gap-free bridging and continuous edit strokes passed");
 
 // Validate the final selection, including the holes left by a turned stair.
 const wallMasks = [

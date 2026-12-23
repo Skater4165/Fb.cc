@@ -130,10 +130,12 @@ function ui() {
   $("tips").innerHTML = ["Edit", "Rotate", "Flip", "Delete"]
     .map((k) => k + " &nbsp; <kbd>" + label(k) + "</kbd>")
     .join("<br>");
-  $("mode").textContent = [
-    bot ? "AUTO-FREEBUILD" : "",
-    rate !== 1 ? rate.toFixed(1) + "×" : "",
-  ].join(" ");
+  $("hud").classList.toggle("piloting", !!bot);
+  const speed = rate === 1 ? "" : rate.toFixed(1) + "×";
+  $("brand").querySelector("small").textContent = bot
+    ? ("Auto-freebuild " + speed).trim()
+    : "Freebuild";
+  $("mode").textContent = bot ? "" : speed;
   $("auto").textContent = bot ? "Stop auto-freebuild" : "Start auto-freebuild";
 }
 $("sense").value = localStorage.sensitivity || 10;
