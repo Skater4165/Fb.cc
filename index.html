@@ -146,6 +146,10 @@
       background: linear-gradient(#18344ed9, #0a1c32f5);
       box-shadow: 0 4px 8px #08284730;
     }
+    #bar .slot:last-child {
+      order: -1;
+      margin-right: 6px;
+    }
     .slot svg {
       width: 51px;
       height: 48px;
@@ -298,6 +302,24 @@
         top: 20%;
       }
     }
+    @media (max-width: 660px) {
+      footer {
+        bottom: 23%;
+      }
+      #tips {
+        display: none;
+      }
+      .slot {
+        width: 15vw;
+      }
+      .slot small {
+        font-size: 9px;
+        letter-spacing: 0.5px;
+      }
+      .piloting footer {
+        bottom: 5%;
+      }
+    }
     /* Give the pilot a clear frame, keeping the active tool and timing. */
     .piloting #tips,
     .piloting #compass,
@@ -354,7 +376,9 @@
       width: 46px;
       height: 46px;
       padding: 5px;
-      transition: transform 85ms ease-out, background-color 85ms ease-out;
+      transition:
+        transform 85ms ease-out,
+        background-color 85ms ease-out;
     }
     .piloting .slot svg {
       width: 34px;

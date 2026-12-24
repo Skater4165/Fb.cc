@@ -28,7 +28,7 @@ import {
   draw,
   scene,
   renderer,
-  gesture,
+  equipment,
   playerHeight,
 } from "./scene.js";
 const $ = (id) => document.getElementById(id),
@@ -39,12 +39,14 @@ const $ = (id) => document.getElementById(id),
   structure = createStructure(),
   motion = createMotion(p, pieces, playerHeight),
   pressed = new Set();
-const types = ["Wall", "Floor", "Ramp", "Cone"],
+const pickaxe = 4,
+  types = ["Wall", "Floor", "Ramp", "Cone", "Pickaxe"],
   defaults = {
     Wall: "KeyQ",
     Floor: "KeyC",
     Ramp: "KeyE",
     Cone: "KeyV",
+    Pickaxe: "Digit1",
     Edit: "KeyF",
     Rotate: "KeyR",
     Flip: "KeyB",
@@ -82,7 +84,7 @@ let binds = { ...defaults, ...savedBinds },
   owner,
   rate = 1;
 // Preserve older bind profiles if a newly added default is already taken.
-for (const action of ["Flip", "Crouch"]) {
+for (const action of ["Flip", "Crouch", "Pickaxe"]) {
   if (
     !savedBinds[action] &&
     Object.values(savedBinds).includes(defaults[action])
@@ -104,6 +106,7 @@ const icons = [
   "M2 25L22 14 46 23 26 35Z M12 20L36 29M14 30L34 19",
   "M4 36L22 12 45 12 27 36Z M10 28H33M16 20H39M15 36L33 12",
   "M3 29L24 8 45 28 24 38Z M24 8V38M3 29L24 19 45 28",
+  "M6 39L26 18 30 22 10 43ZM11 6L24 8 39 21 43 36 33 25 21 14Z",
 ];
 function ui() {
   localStorage.binds = JSON.stringify(binds);
@@ -347,7 +350,13 @@ function showRampDraft(draft) {
   uniforms.segments.value = points.length - 1;
   previewShape();
 }
+const editPoint = new T.Vector2(),
+  editCenter = new V(),
+  inverseView = new T.Quaternion();
 function startEdit(b) {
+  editPoint.set(0.5, 0.5);
+  editCenter.set(b.x, b.y + (b.t ? 0 : 1.5), b.z);
+  equipment.trigger("open");
   editing = b;
   mask = b.mask;
   held = false;
@@ -366,14 +375,21 @@ const release = $("release");
 release.checked = localStorage.release !== "false";
 release.onchange = () => (localStorage.release = release.checked);
 // Only the surface shading animates. The mesh and collision are ready instantly.
-function animate(b, kind) {
-  gesture(kind);
-  b.effect = { progress: { value: 0 }, kind };
+function animate(b, kind, origin) {
+  equipment.trigger(kind);
+  b.effect = {
+    progress: { value: 0 },
+    kind,
+    origin: origin?.clone() ?? new T.Vector2(0.5, 0.5),
+  };
 }
 function buildShading(material, effect) {
   material.onBeforeCompile = (shader) => {
     shader.uniforms.progress = effect.progress;
-    shader.uniforms.recut = { value: effect.kind === "edit" ? 1 : 0 };
+    shader.uniforms.recut = {
+      value: effect.kind === "place" ? 0 : effect.kind === "edit" ? 1 : 2,
+    };
+    shader.uniforms.editOrigin = { value: effect.origin };
     shader.vertexShader =
       "attribute vec2 panelUV; varying vec2 buildUV;\n" +
       shader.vertexShader.replace(
@@ -381,17 +397,26 @@ function buildShading(material, effect) {
         "#include <begin_vertex>\nbuildUV=panelUV;",
       );
     shader.fragmentShader =
-      "varying vec2 buildUV; uniform float progress, recut;\n" +
+      "varying vec2 buildUV; uniform vec2 editOrigin; uniform float progress, recut;\n" +
       shader.fragmentShader.replace(
         "#include <map_fragment>",
         `
       #include <map_fragment>
-      float band = (buildUV.y*.80 + buildUV.x*.20);
-      float delta = progress*1.24-band;
-      vec3 energy=mix(vec3(.025,.56,1.),vec3(.05,1.,.77),recut);
-      diffuseColor.rgb=mix(energy,diffuseColor.rgb,smoothstep(.0,.22,delta));
-      diffuseColor.rgb+=vec3(.72)*(1.-smoothstep(.0,.05,abs(delta)));
-      diffuseColor.a*=mix(.42,1.,smoothstep(-.03,.10,delta));`,
+      if (progress < 1.) {
+        float band = buildUV.y*.80 + buildUV.x*.20;
+        vec3 energy = vec3(.025,.56,1.);
+        if (recut > .5) {
+          // Expand from the end of the stroke, or close in on reset.
+          float radius = length(max(editOrigin, vec2(1.)-editOrigin));
+          float ring = distance(buildUV,editOrigin)/radius;
+          band = recut < 1.5 ? ring : 1.-ring;
+          energy = recut < 1.5 ? vec3(.05,1.,.77) : vec3(1.,.54,.13);
+        }
+        float delta = progress*1.24-band;
+        diffuseColor.rgb=mix(energy,diffuseColor.rgb,smoothstep(.0,.22,delta));
+        diffuseColor.rgb+=vec3(.72)*(1.-smoothstep(.0,.05,abs(delta)));
+        diffuseColor.a*=mix(.42,1.,smoothstep(-.03,.10,delta));
+      }`,
       );
   };
 }
@@ -589,7 +614,7 @@ function hit() {
   // behind it, let the player reselect the piece through its missing tile.
   return solid?.object.userData.b ?? editedTarget();
 }
-function applyEdit(b, m, ramp) {
+function applyEdit(b, m, ramp, origin) {
   if (!validEdit(b.t, m, ramp)) {
     if (!bot) notify("Invalid " + types[b.t].toLowerCase() + " edit");
     return false;
@@ -603,7 +628,10 @@ function applyEdit(b, m, ramp) {
   if (pieces.has(id(b))) motion.changed(b);
   edits++;
   tone(880);
-  animate(b, "edit");
+  const restored =
+    m === 0 && (b.t !== 2 || (!b.path && b.dir === b.originalDir));
+  if (restored) animate(b, "reset");
+  else animate(b, "edit", origin);
   return true;
 }
 function finish(m) {
@@ -614,7 +642,7 @@ function finish(m) {
   stroke = null;
   dispose(draftMesh);
   draftMesh = draftKey = null;
-  const changed = m !== undefined && applyEdit(b, m, rampDraft);
+  const changed = m !== undefined && applyEdit(b, m, rampDraft, editPoint);
   replace(b);
   return changed;
 }
@@ -624,16 +652,24 @@ function paint(start) {
     stroke = null;
     brush = null;
   }
+  const point = ray.intersectObject(editing.obj, false)[0]?.point;
+  if (!point) return;
+  const [u, v] = uv(editing, point);
+  editPoint.set(u, v);
+  // Keep the surface effect in grid space. The stylus follows the drag as
+  // seen through the camera, even behind a wall or below an overhead floor.
+  point
+    .sub(editCenter)
+    .applyQuaternion(inverseView.copy(cam.quaternion).invert());
+  equipment.trace(
+    clamp(0.5 + point.x / 4, 0, 1),
+    clamp(0.5 + point.y / (editing.t ? 4 : 3), 0, 1),
+  );
   if (editing.t === 2) {
-    const point = ray.intersectObject(editing.obj, false)[0]?.point;
-    if (!point) return;
     if (start || !stroke) stroke = { initialDir: rampDraft.dir };
-    showRampDraft(rampStroke(stroke, ...uv(editing, point), stroke.initialDir));
+    showRampDraft(rampStroke(stroke, u, v, stroke.initialDir));
     return;
   }
-  const intersection = ray.intersectObject(editing.obj, false)[0];
-  if (!intersection) return;
-  const [u, v] = uv(editing, intersection.point);
   // A diagonal cone stroke may briefly graze a third quadrant while
   // crossing the center seam. Leave a small dead zone for that transition.
   if (editing.t === 3 && !start && Math.hypot(u - 0.5, v - 0.5) < 0.055) return;
@@ -687,7 +723,7 @@ function reset() {
   resetEdit(editing ?? editedTarget());
 }
 function place() {
-  put(candidate());
+  if (tool !== pickaxe) put(candidate());
 }
 function assignBinding(code) {
   if (code !== "Escape") {
@@ -700,10 +736,10 @@ function assignBinding(code) {
   binding = null;
   ui();
 }
-function selectPiece(index) {
+function selectTool(index) {
   if (tool === index) return;
   tool = index;
-  gesture("equip");
+  if (tool !== pickaxe) equipment.trigger("equip");
   for (const [i, slot] of [...$("bar").children].entries())
     slot.classList.toggle("on", i === tool);
 }
@@ -715,8 +751,9 @@ function actionDown(code) {
   const action = Object.keys(binds).find((k) => binds[k] === code);
   if (types.includes(action)) {
     finish();
-    selectPiece(types.indexOf(action));
-    if (held) place();
+    selectTool(types.indexOf(action));
+    if (tool === pickaxe) held = false;
+    else if (held) place();
   }
   if (action === "Rotate") {
     if (editing?.t === 2) showRampDraft(rotateRamp(rampDraft));
@@ -729,7 +766,7 @@ function actionDown(code) {
       applyEdit(b, b.mask, reverseRamp(b));
       replace(b);
     } else if (!editing) {
-      selectPiece(2);
+      selectTool(2);
       rot = (rot + 2) % 4;
     }
   }
@@ -746,7 +783,7 @@ function actionDown(code) {
     finish();
     if (b) {
       reconnect(b, true);
-      gesture("edit");
+      equipment.trigger(tool === pickaxe ? "swing" : "edit");
       tone(185);
     }
   }
@@ -768,6 +805,10 @@ onmousedown = (e) => {
     held = false;
     resetEdit(editing);
   } else if (e.button === 0) {
+    if (!editing && tool === pickaxe) {
+      equipment.trigger("swing");
+      return;
+    }
     held = true;
     if (editing) paint(true);
     else place();
@@ -831,6 +872,7 @@ function respawn() {
   finish();
   p.set(0, 0, 0);
   motion.reset();
+  equipment.clear(tool === pickaxe);
   hero.rotation.y = yaw = rot = 0;
   pitch = -0.22;
   ui();
@@ -897,7 +939,7 @@ function startPilot() {
       },
       acquire(b) {
         if (hit() !== b) return false;
-        selectPiece(b.t);
+        selectTool(b.t);
         startEdit(b);
         return true;
       },
@@ -934,7 +976,7 @@ function startPilot() {
         Math.hypot(b.x - p.x, b.z - p.z, b.y - p.y) > reach
       )
         return;
-      selectPiece(b.t);
+      selectTool(b.t);
       return !!put(b);
     },
   });
@@ -953,7 +995,8 @@ function simulate(dt) {
     const decision = bot(dt, motion.ground);
     pilotPreview = decision.preview;
     pilotHeading = (-decision.heading * Math.PI) / 2;
-    if (pilotPreview) selectPiece(pilotPreview.t);
+    if (pilotPreview) selectTool(pilotPreview.t);
+    else if (decision.drawPickaxe && !editing) selectTool(pickaxe);
     yaw = decision.yaw;
     pitch = decision.pitch;
     if (decision.jump) motion.jump();
@@ -971,6 +1014,7 @@ function simulate(dt) {
   motion.step(dt, velocity, !!bot, !bot && !!down("Crouch"));
   if (p.y < -10) respawn();
   if (held && !editing && !bot) place();
+  equipment.step(dt, tool === pickaxe, !!editing);
 }
 let last = performance.now();
 function frame(now) {
@@ -1001,7 +1045,7 @@ function frame(now) {
   const twist = clamp(wrap(yaw - hero.rotation.y), -0.95, 0.95);
   velocity.applyAxisAngle(new V(0, 1, 0), -hero.rotation.y);
   aim();
-  const b = bot ? pilotPreview : candidate();
+  const b = bot ? pilotPreview : tool === pickaxe ? null : candidate();
   const preview = b && !editing && !pieces.has(id(b));
   const blocked = preview && !structure.supported(b);
   const key = preview ? [id(b), b.t, b.dir, blocked].join(":") : null;
@@ -1026,7 +1070,7 @@ function frame(now) {
       if (live())
         effect.progress.value = Math.min(
           1,
-          effect.progress.value + dt * (effect.kind === "edit" ? 6 : 3.7),
+          effect.progress.value + dt * (effect.kind === "place" ? 3.7 : 6),
         );
       if (effect.progress.value === 1) piece.effect = null;
     }
@@ -1111,7 +1155,6 @@ function frame(now) {
     sideways: velocity.x / 8,
     forward: -velocity.z,
     pitch,
-    editing: !!editing,
   });
   requestAnimationFrame(frame);
 }

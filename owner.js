@@ -898,6 +898,23 @@ export default function pilot({
       stalled = 0;
     } else stalled += dt;
     if (next.failures > 1 || stalled > 0.22) plan(x, z, heading);
-    return { yaw, pitch, x: vx, z: vz, jump, preview: next.preview, heading };
+    // Pull the axe out on the run-out, never between parts of an edit.
+    const drawPickaxe =
+      next.ready &&
+      !action &&
+      !next.drop &&
+      !next.preview &&
+      progress < 0.55 &&
+      (next.opening > 0 || next.move === "double" || next.turn);
+    return {
+      yaw,
+      pitch,
+      x: vx,
+      z: vz,
+      jump,
+      preview: next.preview,
+      heading,
+      drawPickaxe,
+    };
   };
 }

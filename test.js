@@ -69,13 +69,31 @@ try {
   let page = await browser.newPage({ viewport: { width: 800, height: 500 } });
   let errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
+  page.on("console", (message) => {
+    if (
+      message.type() === "error" &&
+      message.text().includes("THREE.WebGLProgram")
+    )
+      errors.push(message.text());
+  });
   await page.route("**/game.js", async (route) => {
     const response = await route.fetch();
     await route.fulfill({
       response,
       body:
         (await response.text()) +
-        "\nwindow.state={p,pieces,clearArena,simulate,put,replace,motion,get view(){return [yaw,pitch]},get selection(){return editing ? mask : 0},get auto(){return !!bot},get grid(){return editing?.obj.material.uniforms.size.value},get stats(){return [builds,edits,rate]}}",
+        `
+        window.state={
+          p,pieces,clearArena,simulate,put,replace,motion,
+          prop(name){return hero.getObjectByName(name)},
+          get preview(){return !!ghost},
+          get tool(){return types[tool]},
+          get view(){return [yaw,pitch]},
+          get selection(){return editing ? mask : 0},
+          get auto(){return !!bot},
+          get grid(){return editing?.obj.material.uniforms.size.value},
+          get stats(){return [builds,edits,rate]}
+        } `,
     });
   });
   let base = "http://localhost:" + (process.env.PORT || 3000);
@@ -85,10 +103,36 @@ try {
     locked = () => page.waitForFunction(() => !!document.pointerLockElement);
   await page.mouse.click(420, 330);
   await locked();
+  const axeDrawn = () =>
+    page.waitForFunction(
+      () =>
+        state.tool === "Pickaxe" &&
+        state.prop("Pickaxe").visible &&
+        state.prop("Pickaxe").scale.x === 1 &&
+        !state.prop("Blueprint").visible &&
+        !state.prop("Stylus").visible &&
+        !state.preview,
+    );
+  const planOpen = () =>
+    page.waitForFunction(
+      () =>
+        !state.prop("Pickaxe").visible &&
+        state.prop("Blueprint").visible &&
+        state.prop("Stylus").visible,
+    );
+  // Switching back to a blueprint must accept a build immediately.
+  await press("1");
+  await axeDrawn();
+  await page.mouse.click(420, 330);
+  assert.equal(await page.evaluate(() => state.pieces.size), 0);
   await press("q");
   await page.mouse.click(420, 330);
   await page.waitForFunction(() => state.stats[0] === 1);
+  await planOpen();
+  await press("1");
+  await axeDrawn();
   await press("f");
+  await planOpen();
   assert.equal(await page.evaluate(() => state.grid), 3);
   await page.mouse.down();
   await page.evaluate(() =>
@@ -99,7 +143,13 @@ try {
     await page.evaluate(() => [...state.pieces.values()][0].mask),
     18,
   );
+  await axeDrawn();
+  await press("q");
   await press("g");
+  await planOpen();
+  console.log(
+    "Pickaxe draw, swing, build swap and automatic redraw after editing passed",
+  );
   assert.equal(
     await page.evaluate(() => [...state.pieces.values()][0].mask),
     0,
@@ -236,6 +286,8 @@ try {
     }
   }
   await press("Tab");
+  await page.click('[data-action="Pickaxe"]');
+  await press("2");
   await page.click('[data-action="Flip"]');
   await thumb("back");
   await page.click('[data-action="Ramp"]');
@@ -251,6 +303,8 @@ try {
   await page.click("#resume");
   await locked();
   await page.evaluate(() => state.clearArena());
+  await press("2");
+  await axeDrawn();
   await press("q");
   await thumb("forward");
   await page.mouse.down();
@@ -346,6 +400,7 @@ try {
   const run = await page.evaluate(() => {
     let peak = state.p.y,
       descent = 0,
+      pulls = 0,
       gridFrames = 0;
     const wallEdits = new Set();
     let longestStill = 0,
@@ -360,7 +415,9 @@ try {
       const { x, y, z } = state.p;
       const [yaw, pitch] = state.view;
       const selection = state.selection;
+      const oldTool = state.tool;
       state.simulate(0.008);
+      if (state.tool === "Pickaxe" && oldTool !== state.tool) pulls++;
       const [nextYaw, nextPitch] = state.view;
       const slope = state.motion.support;
       if (slope?.t === 2 && Math.abs(state.p.y - state.motion.ground) < 0.01) {
@@ -395,6 +452,7 @@ try {
       edits: state.stats[1],
       running: state.auto,
       descent,
+      pulls,
       gridFrames,
       variations: wallEdits.size,
       maxTurn,
@@ -407,7 +465,10 @@ try {
     };
   });
   assert.ok(
-    run.running && run.edits >= 10 && run.height > before[0] + 6,
+    run.running &&
+      run.pulls > 0 &&
+      run.edits >= 10 &&
+      run.height > before[0] + 6,
     JSON.stringify(run),
   );
   assert.ok(

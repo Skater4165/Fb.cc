@@ -1,4 +1,5 @@
 import * as T from "./three.module.js";
+import { createEquipment } from "./equipment.js";
 export const scene = new T.Scene(),
   cam = new T.PerspectiveCamera(50, 1, 0.04, 600),
   renderer = new T.WebGLRenderer({ antialias: true });
@@ -468,14 +469,7 @@ for (let s of [-1, 1]) {
   oval(hand, carbon, 0, -0.042, 0, 0.082, 0.118, 0.093);
   limbs.push({ s, thigh, shin, foot, arm, elbow, hand });
 }
-const plan = joint(limbs[0].hand, 0, -0.049, 0);
-box(plan, 0x116ad6, 0, -0.065, 0, 0.39, 0.284, 0.009);
-for (let i = -2; i <= 2; i++) {
-  box(plan, 0x84f7ff, i * 0.078, -0.065, 0.006, 0.004, 0.28, 0.003);
-  box(plan, 0x84f7ff, 0, -0.065 + i * 0.054, 0.006, 0.38, 0.004, 0.003);
-}
-box(limbs[1].hand, amber, 0, -0.045, 0, 0.024, 0.023, 0.255);
-box(limbs[1].hand, glow, 0, -0.045, 0.14, 0.018, 0.018, 0.04);
+export const equipment = createEquipment(limbs, joint, box);
 const shadow = new T.Mesh(
   new T.CircleGeometry(0.26, 24),
   new T.MeshBasicMaterial({ color: 0x001124, transparent: true, opacity: 0.3 }),
@@ -489,13 +483,7 @@ let cycle = 0,
   air = 0,
   landing = 0,
   wasAirborne = false,
-  slide = 0,
-  action,
-  pose = 0;
-export function gesture(name) {
-  action = name;
-  pose = 1;
-}
+  slide = 0;
 export function draw({
   dt,
   ground,
@@ -503,7 +491,6 @@ export function draw({
   sideways,
   forward,
   pitch,
-  editing,
   crouch,
   sliding,
   twist,
@@ -522,9 +509,6 @@ export function draw({
   strafe += (sideways - strafe) * (1 - Math.exp(-dt * 12));
   air += (Number(airborne) - air) * blend;
   cycle += (forward < -0.1 ? -1 : 1) * dt * (8 + speed * 1.37);
-  pose = Math.max(0, pose - dt * 4.4);
-  const reach = Math.sin(Math.PI * pose),
-    writing = action === "edit" ? reach : 0;
   slide += (Number(sliding) - slide) * blend;
   const run = stride * (1 - air) * (1 - slide),
     swing = Math.sin(cycle) * run;
@@ -539,14 +523,20 @@ export function draw({
   const hipTurn = -0.48 * strafe * (1 - slide);
   body.position.x = 0.045 * strafe - 0.024 * Math.cos(cycle) * run;
   body.rotation.y = hipTurn - 0.16 * swing + 0.32 * slide;
+  const action = equipment.pose({ dt, run, air, swing, pitch });
   torso.rotation.set(
-    -0.17 * run - 0.08 * air - 0.6 * compression - 0.56 * crouch + 0.76 * slide,
-    0.29 * swing - 0.34 * reach + 0.55 * twist - 0.8 * hipTurn,
-    -0.19 * strafe,
+    -0.17 * run -
+      0.08 * air -
+      0.6 * compression -
+      0.56 * crouch +
+      0.76 * slide +
+      action.lean,
+    0.29 * swing + action.turn + 0.55 * twist - 0.8 * hipTurn,
+    -0.19 * strafe + action.roll,
   );
   head.rotation.set(
     0.48 * pitch + 0.12 * run + 0.38 * crouch - 0.65 * slide,
-    -0.16 * swing + 0.45 * twist,
+    -0.16 * swing + 0.45 * twist - 0.52 * action.turn,
     0.09 * strafe,
   );
   scarf.rotation.set(
@@ -556,7 +546,7 @@ export function draw({
   );
   tail.rotation.x =
     -0.14 - 0.41 * stride - 0.16 * Math.sin(cycle * 2) * run - 0.24 * air;
-  for (const { s, thigh, shin, foot, arm, elbow, hand } of limbs) {
+  for (const { s, thigh, shin, foot } of limbs) {
     const phase = s * Math.sin(cycle);
     const knee =
       0.12 +
@@ -579,18 +569,7 @@ export function draw({
     }
     foot.rotation.x =
       -(0.67 + 0.33 * crouch) * shin.rotation.x - thigh.rotation.x - 0.27 * air;
-    arm.rotation.z = s * (0.13 + 0.05 * run + 0.37 * air + 0.18 * reach);
-    arm.rotation.x =
-      0.22 -
-      0.42 * swing * s +
-      0.16 * air +
-      (s > 0 ? 0.85 : 0.26) * reach +
-      0.35 * Number(editing);
-    elbow.rotation.x =
-      1.13 + 0.24 * run + 0.16 * air + (s < 0 ? 0.43 : -0.37) * reach;
-    hand.rotation.y = s * writing * 0.74;
   }
-  plan.rotation.set(-0.62 + reach * 0.37, -0.46, 0.18 - 0.23 * swing);
   shadow.position.copy(hero.position);
   shadow.position.y = ground + 0.022;
   shadow.material.opacity = 0.28 * (1 - air);

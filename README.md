@@ -9,6 +9,7 @@ Single-player desktop freebuilding sandbox. Requires Node 20+, a WebGL 2 browser
 | --- | --- |
 | WASD, Shift, Space | Move, sprint, jump |
 | Hold Z | Crouch. Hold while sprinting to slide through a low opening. |
+| 1 | Draw the pickaxe. Left click swings it without damaging builds. X still deletes the targeted piece. |
 | Q / C / E / V | Wall / floor / ramp / cone |
 | Hold left mouse | Place continuously, including while switching pieces |
 | R / X | Rotate the ramp preview or current ramp edit / delete targeted build |
@@ -17,6 +18,8 @@ Single-player desktop freebuilding sandbox. Requires Node 20+, a WebGL 2 browser
 | G or wheel down | Restore an edited piece under the crosshair |
 | Right mouse in edit | Restore the current piece |
 | Tab | Settings, rebind keys, sensitivity, respawn and clear arena |
+
+Press F with the pickaxe equipped to unfold the blueprint and edit. The stylus follows your drag. A mint pulse spreads from the last point you touched when you confirm, and an amber pulse closes inward on reset. The character draws the pickaxe again when the edit ends. You can switch to a build or start another edit during any animation.
 
 To climb, face forward, equip a ramp, hold build and walk forward. Aim level for distant walls and floors, down for nearby pieces, or up for overhead pieces. Materials are unlimited. The arena resets on reload.
 
@@ -52,7 +55,7 @@ In Settings, click a binding and press the new key or mouse button. Mouse 4 and 
 
 ## Owner
 
-The server generates a private file named `.owner-key` at first launch. Copy its contents into Settings → Owner key. Keep the file private. Use HTTPS if hosting remotely. Reload to lock the controls. Auto-freebuild starts where you stand. The pilot scouts two cells ahead, strafes across open ramps and lines up with the clear side of an edit. It links overhead edits with wall cuts, opens and resets windows, and makes protected turns with side jumps. It can also turn a cone into the next slope by raising the two far corners. While the pilot runs, the HUD shrinks and hides key hints. Taking control restores them.
+The server generates a private file named `.owner-key` at first launch. Copy its contents into Settings → Owner key. Keep the file private. Use HTTPS if hosting remotely. Reload to lock the controls. Auto-freebuild starts where you stand. The pilot scouts two cells ahead, strafes across open ramps and lines up with the clear side of an edit. It links overhead edits with wall cuts, opens and resets windows, and makes protected turns with side jumps. It can also turn a cone into the next slope by raising the two far corners. The pilot draws the pickaxe during open stretches between combinations. While the pilot runs, the HUD shrinks and hides key hints. Taking control restores them.
 
 For each selection the pilot compares short paths near tile edges and corners. It scores the camera movement into the edit, across the grid and toward its next target. It can start a cone edit at the release point of the floor edit below it. It avoids reusing a stroke in either direction during the run. Each edit uses one continuous crosshair drag and only commits when the painted tiles match the intended shape. After gaining height it can hang a supporting wall and catch floor, edit down one or two levels, close the opening overhead and climb again. It can edit existing builds. Move, build, or stop it in Settings to take over. Time scale affects movement, animations, the pilot and the session clock.
 
@@ -60,4 +63,4 @@ Only the authenticated browser gets the pilot module and unlocks the slider. Thi
 
 ## Tests
 
-Run `node mechanics.test.js` to check movement, phasing, edit patterns, support after edits and chain collapses. With the server running, run `npm test` for the full suite, including browser checks for each of the 15 cone shapes and the flat ramp grid. Set CHROMIUM to the Chromium executable if it differs from /usr/bin/chromium. The tests cover ramp geometry and reach, doorway traversal, mouse bindings, continuous ramp climbing, guest denial, owner controls, pilot strafing, continuous movement and manual takeover.
+Run `node mechanics.test.js` to check movement, phasing, edit patterns, support after edits and chain collapses. With the server running, run `npm test` for the full suite, including browser checks for each of the 15 cone shapes and the flat ramp grid. Set CHROMIUM to the Chromium executable if it differs from /usr/bin/chromium. The tests cover ramp geometry and reach, doorway traversal, pickaxe draws and edits, mouse bindings, continuous ramp climbing, guest denial, owner controls, pilot strafing, continuous movement and manual takeover.
